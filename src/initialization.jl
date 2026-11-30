@@ -974,8 +974,9 @@ See also [`initialize_component`](@ref).
 function init_residual(cf::ComponentModel, state=get_defaults_or_inits_dict(cf); t=NaN, verbose=false,
                        io=stdout, initconstraint=nothing)
     if isnothing(initconstraint) && has_initconstraint(cf)
-        initconstraint = InitConstraint(get_initconstraints(cf)...)
+        initconstraint = get_initconstraints(cf)
     end
+    initconstraint = merge_initconstraints(nothing, initconstraint) # collection -> one InitConstraint
     res, eqsyms = _init_residual_vec(cf, state; t, initconstraint)
 
     verbose && print_aligned_group(io, "Residual per model equation:", _residual_rows(res, eqsyms))
