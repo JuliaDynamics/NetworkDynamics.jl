@@ -1361,3 +1361,136 @@ end
     @test state[:z]      ≈ 2.0
     @test state[:P_out]  ≈ 1.5      # solved output = x + y
 end
+
+@testset "defaults on observables as init constraints" begin
+    # two injections into one node: only their sum is fixed by the node equation, so P1/P2 are
+    # underdetermined. i1/i2 are observables the obs rules cannot invert (bilinear in P and u).
+    @mtkmodel TwoInjObs begin
+        @variables begin
+            u(t), [description="node voltage", output=true]
+            i(t), [description="network current", input=true]
+            i1(t)
+            i2(t)
+        end
+        @parameters begin
+            P1, [guess=1]
+            P2, [guess=1]
+        end
+        @equations begin
+            i1 ~ P1 * u
+            i2 ~ P2 * u
+            Dt(u) ~ i - i1 - i2
+        end
+    end
+    vm = VertexModel(TwoInjObs(name=:twoinj), [:i], [:u])
+    overrides = Dict(:u => 2.0, :i => 3.0, :i1 => 1.0)
+
+    # (1) the override on i1 fixes the split
+    buf = IOBuffer()
+    s = initialize_component(vm; default_overrides=overrides, constrain_obs_defaults=true,
+                             verbose=true, io=buf)
+    out = String(take!(buf))
+    @test s[:P1] ≈ 0.5
+    @test s[:P2] ≈ 1.0
+    @test contains(out, "Constrain observable defaults")
+    @test !contains(out, "differ from their specified values")
+
+    # by default the override is only checked afterwards
+    s_off = initialize_component(vm; default_overrides=overrides, io=buf, verbose=false)
+    @test !(s_off[:P1] ≈ 0.5)
+    @test contains(String(take!(buf)), "differ from their specified values")
+
+    # the mutating version sees the override too, and keeps it as a metadata default
+    vm_mut = copy(vm)
+    initialize_component!(vm_mut; default_overrides=overrides, constrain_obs_defaults=true,
+                          verbose=false, io=buf)
+    @test get_init(vm_mut, :P1) ≈ 0.5
+    @test get_default(vm_mut, :i1) == 1.0
+
+    # (2) an init formula using i1 fixes P1 itself, the constraint stays and is consistent
+    f = @initformula :P1 = :i1 / :u
+    s = initialize_component(vm; default_overrides=overrides, additional_initformula=f,
+                             constrain_obs_defaults=true, verbose=true, io=buf)
+    out = String(take!(buf))
+    @test s[:P1] ≈ 0.5
+    @test s[:P2] ≈ 1.0
+    @test !contains(out, "differ from their specified values")
+
+    # a formula reading i1 but writing only a pin (an observable) fixes nothing, so the
+    # constraint is still needed
+    f = @initformula :i2 = :i - :i1
+    s = initialize_component(vm; default_overrides=overrides, additional_initformula=f,
+                             constrain_obs_defaults=true, verbose=true, io=buf)
+    out = String(take!(buf))
+    @test contains(out, "Constrain observable defaults")
+    @test s[:P1] ≈ 0.5
+    @test s[:P2] ≈ 1.0
+    @test !contains(out, "differ from their specified values")
+
+    # a formula which overwrites the override sets the constraint target
+    f = @initformula :i1 = 0.4 * :u
+    s = initialize_component(vm; default_overrides=overrides, additional_initformula=f,
+                             constrain_obs_defaults=true, verbose=true, io=buf)
+    out = String(take!(buf))
+    @test s[:P1] ≈ 0.4
+    @test s[:P2] ≈ 1.1
+    @test !contains(out, "differ from their specified values")
+
+    # (3) a metadata default on an observable is constrained the same way
+    vm_meta = copy(vm)
+    set_default!(vm_meta, :i1, 1.0)
+    s = initialize_component(vm_meta; default_overrides=Dict(:u => 2.0, :i => 3.0),
+                             constrain_obs_defaults=true, verbose=true, io=buf)
+    out = String(take!(buf))
+    @test contains(out, "Constrain observable defaults")
+    @test s[:P1] ≈ 0.5
+    @test !contains(out, "differ from their specified values")
+
+    # an override with nothing removes it, then there is nothing to constrain
+    s = initialize_component(vm_meta; default_overrides=Dict(:u => 2.0, :i => 3.0, :i1 => nothing),
+                             constrain_obs_defaults=true, verbose=true, io=buf)
+    @test !contains(String(take!(buf)), "Constrain observable defaults")
+
+    # the observable constraint is merged with the metadata and additional constraints
+    vm_c = copy(vm)
+    set_initconstraint!(vm_c, @initconstraint :P2 - 1.0)
+    s = initialize_component(vm_c; default_overrides=overrides,
+                             additional_initconstraint=@initconstraint(:P1 + :P2 - 1.5),
+                             constrain_obs_defaults=true, verbose=false, io=buf)
+    @test s[:P1] ≈ 0.5
+    @test s[:P2] ≈ 1.0
+
+    # an observable default the other defaults already fix is checked with the tolerance:
+    # inconsistent, it fails the init, which without the constraint only warns
+    bad = Dict(:u => 2.0, :i => 3.0, :P1 => 0.5, :i1 => 1.001)
+    @test_throws NetworkDynamics.ComponentInitError initialize_component(
+        vm; default_overrides=bad, constrain_obs_defaults=true, verbose=false, io=buf)
+    s = initialize_component(vm; default_overrides=bad, verbose=false, io=buf)
+    @test s[:P2] ≈ 1.0
+    @test contains(String(take!(buf)), "differ from their specified values")
+    # with a looser tol it passes, and the constrained observable is not warned about again
+    initialize_component(vm; default_overrides=bad, constrain_obs_defaults=true, tol=1e-2,
+                         verbose=false, io=buf)
+    @test !contains(String(take!(buf)), "differ from their specified values")
+
+    # without free variables the constraint still enters the residual check
+    full = Dict(:u => 2.0, :i => 3.0, :P1 => 0.5, :P2 => 1.0, :i1 => 1.0)
+    initialize_component(vm; default_overrides=full, constrain_obs_defaults=true,
+                         verbose=true, io=buf)
+    @test contains(String(take!(buf)), "No free variables")
+    full[:i1] = 1.001
+    @test_throws NetworkDynamics.ComponentInitError initialize_component(
+        vm; default_overrides=full, constrain_obs_defaults=true, verbose=false, io=buf)
+    initialize_component(vm; default_overrides=full, verbose=false, io=buf)
+    @test contains(String(take!(buf)), "differ from their specified values")
+
+    # the network init passes the keyword down
+    nw = Network([VertexModel(TwoInjObs(name=:twoinj), [:i], [:u]; vidx=1)], EdgeModel[])
+    nw_overrides = Dict(VIndex(1, :u) => 2.0, VIndex(1, :i) => 0.0, VIndex(1, :i1) => 1.0)
+    s = initialize_componentwise(nw; default_overrides=nw_overrides,
+                                 constrain_obs_defaults=true)
+    @test s[VIndex(1, :P1)] ≈ 0.5
+    @test s[VIndex(1, :P2)] ≈ -0.5
+    s_off = initialize_componentwise(nw; default_overrides=nw_overrides)
+    @test !(s_off[VIndex(1, :P1)] ≈ 0.5)
+end
