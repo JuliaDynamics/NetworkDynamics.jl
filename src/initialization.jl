@@ -525,7 +525,7 @@ The function solves a nonlinear problem to find values for all free variables/pa
   GuessFormulas compute improved initial guesses for free variables, improving solver convergence.
 - `additional_initconstraint`: Additional initialization constraints to apply beyond those in component metadata
 - `constrain_obs_defaults`: Set to `true` to add the defaults on observables as init constraints.
-  By default they are only checked after the solve. Values written by init formulas stay checks.
+  By default they are only checked after the solve. Observables only written by init formulas stay checks.
 - `verbose`: Whether to print information during initialization
 - `warn`: Whether to print warnings during initialization (default: `true`)
 - `apply_bound_transformation`: Whether to apply bound-conserving transformations
@@ -690,7 +690,7 @@ function initialize_component(cf;
         end
         verbose && print_aligned_rows(io, solved_rows)
     else
-        res = init_residual(cf, init_state; t)
+        res = init_residual(cf, init_state; t, initconstraint=combined_constraint)
         verbose && printstyled(io, " - No free variables! Residual $(res)\n")
     end
     if residual isa Ref
@@ -701,12 +701,12 @@ function initialize_component(cf;
         # invariant (e.g. a `Dt(V_C) = (ω0/C)·Δi` row inflates a roundoff mismatch by ω0/C).
         # Only reject once the Jacobian-row-scaled residual, measured in state-space units,
         # also misses the tolerance. The Jacobian is worth computing only on this failure path.
-        scaled = _scaled_init_residual(cf, init_state; t)
+        scaled = _scaled_init_residual(cf, init_state; t, initconstraint=combined_constraint)
         if isnothing(scaled) || !(scaled < tol)
             # name the original model equations that are still off, so the miss is actionable
             # from the error alone; the breakdown is best-effort and must never mask this error
             breakdown = try
-                "\n" * _residual_breakdown(cf, init_state; t)
+                "\n" * _residual_breakdown(cf, init_state; t, initconstraint=combined_constraint)
             catch
                 ""
             end
@@ -735,6 +735,10 @@ function initialize_component(cf;
     # Check for broken observable defaults. This also verifies pinned observables: the
     # value a formula asserted must agree with what the final state actually produces,
     # otherwise the back-init recipe contradicts the model equations.
+    # Constrained observables were already part of the residual check above.
+    if constrain_obs_defaults
+        filter!(p -> p.first ∉ pre_formula_obs, observable_defaults)
+    end
     if !isempty(observable_defaults) && warn
         broken_obs = broken_observable_defaults(cf, init_state, observable_defaults; t)
         if !isempty(broken_obs)
@@ -956,17 +960,23 @@ function isinitialized(cf::ComponentModel)
 end
 
 """
-    init_residual(cf::ComponentModel, [state=get_defaults_or_inits_dict(cf)]; t=NaN, verbose=false)
+    init_residual(cf::ComponentModel, [state=get_defaults_or_inits_dict(cf)];
+                  t=NaN, verbose=false, initconstraint=nothing)
 
 Calculates the residual |du| for the given component model using the values provided.
 If no state dictionary is provided, it uses the values from default/init [Metadata](@ref).
+The residual includes `initconstraint`, or the init constraints from the metadata if it is `nothing`.
 
 If `verbose=true` prints the residual of every single state.
 
 See also [`initialize_component`](@ref).
 """
-function init_residual(cf::ComponentModel, state=get_defaults_or_inits_dict(cf); t=NaN, verbose=false, io=stdout)
-    res, eqsyms = _init_residual_vec(cf, state; t)
+function init_residual(cf::ComponentModel, state=get_defaults_or_inits_dict(cf); t=NaN, verbose=false,
+                       io=stdout, initconstraint=nothing)
+    if isnothing(initconstraint) && has_initconstraint(cf)
+        initconstraint = InitConstraint(get_initconstraints(cf)...)
+    end
+    res, eqsyms = _init_residual_vec(cf, state; t, initconstraint)
 
     verbose && print_aligned_group(io, "Residual per model equation:", _residual_rows(res, eqsyms))
 
@@ -986,7 +996,7 @@ end
 # Residual vector of the *original* model equations (one per state, output and init
 # constraint) at `state`, together with the matching equation symbols. Shared by
 # `init_residual` and the tolerance-miss diagnostic in `initialize_component`.
-function _init_residual_vec(cf::ComponentModel, state; t=NaN)
+function _init_residual_vec(cf::ComponentModel, state; t=NaN, initconstraint)
     needed_symbols = Set(vcat(
         sym(cf),                                # states
         filter(s->!is_unused(cf, s), psym(cf)), # used parameters
@@ -1005,7 +1015,7 @@ function _init_residual_vec(cf::ComponentModel, state; t=NaN)
     ins = Tuple(Float64[get(state, s, NaN) for s in sv] for sv in insym_normalized(cf))
     p = Float64[get(state, s, NaN) for s in psym(cf)]
 
-    additional_cf, additional_Neqs = _init_additional_constraint(cf, 0)
+    additional_cf, additional_Neqs = _init_additional_constraint(cf, initconstraint, 0)
 
     Nout = reduce(+, outdim(cf))
     res = zeros(dim(cf) + Nout + additional_Neqs)
@@ -1042,21 +1052,15 @@ _residual_rows(res, eqsyms) = ["[$kind] &:$s &=> $(str_significant(res[i]; sigdi
 
 # Aligned per-equation residual as a plain multi-line string, for embedding in an error
 # message. Recomputes the residual; used only on the failure path, so cost is irrelevant.
-function _residual_breakdown(cf::ComponentModel, state; t=NaN)
-    res, eqsyms = _init_residual_vec(cf, state; t)
+function _residual_breakdown(cf::ComponentModel, state; t=NaN, initconstraint)
+    res, eqsyms = _init_residual_vec(cf, state; t, initconstraint)
     "Residual per model equation:\n" * join("  " .* align_strings(_residual_rows(res, eqsyms)), "\n")
 end
 
 # Additional init-constraint callable plus its equation count. `chunksize` sizes the
 # internal DiffCaches: 0 is fine for plain Float64 evaluation (`_init_residual_vec`), while
 # the AD-able closure passes the width of `z` so ForwardDiff duals fit.
-function _init_additional_constraint(cf, chunksize)
-    c = if has_initconstraint(cf)
-        _c = get_initconstraints(cf)
-        length(_c) == 1 ? only(_c) : InitConstraint(_c...)
-    else
-        nothing
-    end
+function _init_additional_constraint(cf, c, chunksize)
     Neqs = isnothing(c) ? 0 : dim(c)
     prep_initiconstraint(cf, c, chunksize), Neqs # prep is a noop for c === nothing
 end
@@ -1065,7 +1069,7 @@ end
 # as `_init_residual_vec`, but expressed as a function of z = [u; ins...; outs...] with the
 # parameters and time held fixed. Backs both the residual value and the Jacobian used for
 # the scale-invariant tolerance check. See `_scaled_init_residual`.
-function _init_residual_closure(cf, state; t=NaN)
+function _init_residual_closure(cf, state; t=NaN, initconstraint)
     u0    = Float64[get(state, s, NaN) for s in sym(cf)]
     ins0  = Tuple(Float64[get(state, s, NaN) for s in sv] for sv in insym_normalized(cf))
     outs0 = Tuple(Float64[get(state, s, NaN) for s in sv] for sv in outsym_normalized(cf))
@@ -1084,7 +1088,7 @@ function _init_residual_closure(cf, state; t=NaN)
         r = (off+1):(off+length(v)); off += length(v); r
     end
 
-    additional_cf, additional_Neqs = _init_additional_constraint(cf, length(z0))
+    additional_cf, additional_Neqs = _init_additional_constraint(cf, initconstraint, length(z0))
     Neqs = Nu + Nout + additional_Neqs
     fgf  = compfg(cf)
 
@@ -1115,8 +1119,8 @@ end
 # the same whether a value was solved for or set by an init formula. See `_row_scales`.
 # Used only on the failure path. Returns `nothing` for an oversized component whose dense
 # Jacobian would be too large (see `SCALED_JAC_MAXDIM`); components are normally tiny.
-function _scaled_init_residual(cf, state; t=NaN)
-    f!, z0, Neqs = _init_residual_closure(cf, state; t)
+function _scaled_init_residual(cf, state; t=NaN, initconstraint)
+    f!, z0, Neqs = _init_residual_closure(cf, state; t, initconstraint)
     max(Neqs, length(z0)) > SCALED_JAC_MAXDIM && return nothing
     res = zeros(Neqs)
     f!(res, z0)

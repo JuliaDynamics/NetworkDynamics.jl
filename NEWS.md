@@ -1,6 +1,6 @@
 # NetworkDynamics Release Notes
 
-## v1.4.1 Changelog
+## v1.5.0 Changelog
 
 - **Simplification respects `irreducible` and piecewise coefficients.** A variable marked
   `[irreducible=true]` is never solved for and stays a state. A variable is also no longer solved
@@ -20,6 +20,8 @@
   forwards it when `sparse=true` ([#451]).
 - Fix `get_jac_prototype` missing entries for `ifelse` on parameters or time in component code ([#451]).
 - `InitFormula` and `GuessFormula` compare and hash by their fields, so `setdiff`, `Set` and `unique` work on them ([#453]).
+- New keyword `constrain_obs_defaults` for `initialize_component[!]` and `initialize_componentwise[!]`. With
+  `true`, defaults on observables become init constraints instead of being checked after the solve ([#455]).
 
 [#445]: https://github.com/JuliaDynamics/NetworkDynamics.jl/pull/445
 [#446]: https://github.com/JuliaDynamics/NetworkDynamics.jl/pull/446
@@ -27,6 +29,7 @@
 [#449]: https://github.com/JuliaDynamics/NetworkDynamics.jl/pull/449
 [#451]: https://github.com/JuliaDynamics/NetworkDynamics.jl/pull/451
 [#453]: https://github.com/JuliaDynamics/NetworkDynamics.jl/pull/453
+[#455]: https://github.com/JuliaDynamics/NetworkDynamics.jl/pull/455
 
 ## v1.4.0 Changelog
 

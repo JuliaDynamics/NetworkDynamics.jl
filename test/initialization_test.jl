@@ -1460,6 +1460,30 @@ end
     @test s[:P1] ≈ 0.5
     @test s[:P2] ≈ 1.0
 
+    # an observable default the other defaults already fix is checked with the tolerance:
+    # inconsistent, it fails the init, which without the constraint only warns
+    bad = Dict(:u => 2.0, :i => 3.0, :P1 => 0.5, :i1 => 1.001)
+    @test_throws NetworkDynamics.ComponentInitError initialize_component(
+        vm; default_overrides=bad, constrain_obs_defaults=true, verbose=false, io=buf)
+    s = initialize_component(vm; default_overrides=bad, verbose=false, io=buf)
+    @test s[:P2] ≈ 1.0
+    @test contains(String(take!(buf)), "differ from their specified values")
+    # with a looser tol it passes, and the constrained observable is not warned about again
+    initialize_component(vm; default_overrides=bad, constrain_obs_defaults=true, tol=1e-2,
+                         verbose=false, io=buf)
+    @test !contains(String(take!(buf)), "differ from their specified values")
+
+    # without free variables the constraint still enters the residual check
+    full = Dict(:u => 2.0, :i => 3.0, :P1 => 0.5, :P2 => 1.0, :i1 => 1.0)
+    initialize_component(vm; default_overrides=full, constrain_obs_defaults=true,
+                         verbose=true, io=buf)
+    @test contains(String(take!(buf)), "No free variables")
+    full[:i1] = 1.001
+    @test_throws NetworkDynamics.ComponentInitError initialize_component(
+        vm; default_overrides=full, constrain_obs_defaults=true, verbose=false, io=buf)
+    initialize_component(vm; default_overrides=full, verbose=false, io=buf)
+    @test contains(String(take!(buf)), "differ from their specified values")
+
     # the network init passes the keyword down
     nw = Network([VertexModel(TwoInjObs(name=:twoinj), [:i], [:u]; vidx=1)], EdgeModel[])
     nw_overrides = Dict(VIndex(1, :u) => 2.0, VIndex(1, :i) => 0.0, VIndex(1, :i1) => 1.0)
