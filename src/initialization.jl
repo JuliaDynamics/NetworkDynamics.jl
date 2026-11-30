@@ -495,6 +495,7 @@ end
                          additional_initformula=nothing,
                          additional_guessformula=nothing,
                          additional_initconstraint=nothing,
+                         constrain_obs_overrides=false,
                          verbose=true,
                          apply_bound_transformation=true,
                          t=NaN,
@@ -523,6 +524,8 @@ The function solves a nonlinear problem to find values for all free variables/pa
 - `additional_guessformula`: Additional guess formulas to apply beyond those in component metadata.
   GuessFormulas compute improved initial guesses for free variables, improving solver convergence.
 - `additional_initconstraint`: Additional initialization constraints to apply beyond those in component metadata
+- `constrain_obs_overrides`: Set to `true` to add a default override on an observable as an
+  init constraint. By default it is only checked after the solve, like observable defaults from the metadata.
 - `verbose`: Whether to print information during initialization
 - `warn`: Whether to print warnings during initialization (default: `true`)
 - `apply_bound_transformation`: Whether to apply bound-conserving transformations
@@ -567,6 +570,7 @@ function initialize_component(cf;
                              additional_initformula=nothing,
                              additional_guessformula=nothing,
                              additional_initconstraint=nothing,
+                             constrain_obs_overrides=false,
                              verbose=true,
                              warn=true,
                              apply_bound_transformation=true,
@@ -601,6 +605,16 @@ function initialize_component(cf;
                                 what=:guess, on_conflict=:keepfirst, verbose, io)
     bounds   = _merge_overrides(am, bounds, bound_overrides, normalize_bounds; verbose, io)
 
+    # observables the caller set through `default_overrides`
+    override_obs = Set{Symbol}()
+    if constrain_obs_overrides && !isnothing(default_overrides)
+        for (s, v) in default_overrides
+            isnothing(v) && continue
+            cs = canonicalize(am, s)
+            cs ∈ obssym(cf) && push!(override_obs, cs)
+        end
+    end
+
     metadata_initformulas = has_initformula(cf) ? get_initformulas(cf) : nothing
     combined_initformulas = collect_formulas(metadata_initformulas, additional_initformula)
 
@@ -617,7 +631,12 @@ function initialize_component(cf;
     extend_guesses_by_formulas!(guesses, defaults, cf, combined_guessformulas; am, t, verbose, io)
 
     metadata_constraint = has_initconstraint(cf) ? get_initconstraints(cf) : nothing
-    combined_constraint = merge_initconstraints(metadata_constraint, additional_initconstraint)
+    obs_constraint = observable_override_constraint(override_obs, defaults; verbose, io)
+    combined_constraint = merge_initconstraints(
+        metadata_constraint,         # from MD
+        additional_initconstraint,   # passed explicitly as constraints
+        obs_constraint               # optionally created from obs default overrides
+    )
 
     # optinally "return" the final defaults and guesses via keyword ref
     if _final_defaults isa Ref
@@ -744,6 +763,30 @@ function initialize_component(cf;
     return init_state
 end
 
+"""
+    observable_override_constraint(override_obs, defaults; verbose, io)
+
+Turn the observables set through `default_overrides` into one `InitConstraint` `obs - value = 0`.
+The value is taken from `defaults` after the init formulas, so a formula which overwrote the
+override sets the target. Returns `nothing` if there is no such observable.
+"""
+function observable_override_constraint(override_obs, defaults; verbose=false, io=stdout)
+    isempty(override_obs) && return nothing
+
+    obs = sort!(collect(override_obs))  # deterministic row order
+    vals = [defaults[s] for s in obs]
+    if verbose
+        rows = [":$s &= $(_valstring(v))" for (s, v) in zip(obs, vals)]
+        print_aligned_group(io, "Constrain observables set by default_overrides:", rows)
+    end
+    InitConstraint(obs, length(obs)) do res, u
+        for (i, s) in enumerate(obs)
+            res[i] = u[s] - vals[i]
+        end
+        nothing
+    end
+end
+
 # Merge overrides onto the base dict, each normalized onto canonical symbols first. An
 # override may name any member of an alias class, and only canonical keys compare
 # meaningfully — normalizing both sides is what makes the merge a plain key-wise override of
@@ -842,8 +885,11 @@ function initialize_component!(cf;
     _final_guesses = Ref{Dict{Symbol,Float64}}()
 
     # Now proceed with initialization using the updated metadata
+    # the overrides are metadata by now, passing them again only tells which observables
+    # the caller set
     init_state = initialize_component(
         cf;
+        default_overrides=default_overrides,
         additional_initformula=additional_initformula,
         additional_guessformula=additional_guessformula,
         additional_initconstraint=additional_initconstraint,
@@ -1136,6 +1182,7 @@ initialize_docstring = raw"""
         additional_initformula=nothing,
         additional_guessformula=nothing,
         additional_initconstraint=nothing,
+        constrain_obs_overrides=false,
         verbose=false,
         subverbose=false,
         warn=true,
@@ -1170,6 +1217,8 @@ state again, as it is stored in the metadata.
 - `additional_guessformula`: Dictionary mapping component indices (VIndex/EIndex) to additional guess formulas.
   GuessFormulas compute improved initial guesses for free variables, improving solver convergence.
 - `additional_initconstraint`: Dictionary mapping component indices (VIndex/EIndex) to additional initialization constraints.
+- `constrain_obs_overrides`: Whether default overrides on observables become init constraints,
+  see [`initialize_component`](@ref).
 - `verbose`: Whether to print information about each component initialization
 - `subverbose`: Whether to print detailed information within component initialization. Can be Vector [VIndex(1), EIndex(3), ...] for selective output
 - `warn`: Whether to print warnings when a component initialization stalls or fails within tolerance
@@ -1218,6 +1267,7 @@ function _initialize_componentwise(
     additional_initformula=nothing,
     additional_guessformula=nothing,
     additional_initconstraint=nothing,
+    constrain_obs_overrides=false,
     verbose=false,
     subverbose=false,
     warn=true,
@@ -1310,6 +1360,7 @@ function _initialize_componentwise(
                 additional_initformula=_add_initformula,
                 additional_guessformula=_add_guessformula,
                 additional_initconstraint=_add_initconstraint,
+                constrain_obs_overrides=constrain_obs_overrides,
                 verbose=_subverbose,
                 warn=warn,
                 t=t,
@@ -1349,6 +1400,7 @@ function _initialize_componentwise(
                 additional_initformula=_add_initformula,
                 additional_guessformula=_add_guessformula,
                 additional_initconstraint=_add_initconstraint,
+                constrain_obs_overrides=constrain_obs_overrides,
                 verbose=_subverbose,
                 warn=warn,
                 t=t,

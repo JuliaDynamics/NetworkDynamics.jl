@@ -373,6 +373,8 @@ nothing #hide
 **Applying Constraints**: Constraints can be either added to the metadata of components ([`set_initconstraint!`](@ref), [`add_initconstraint!`](@ref)) or passed as `additional_initconstraint` to the
 [`initialize_component[!]`](@ref NetworkDynamics.initialize_component) functions.
 
+**Overrides on observables**: An observable has no slot in the nonlinear problem, so a default on it cannot fix a variable directly. Normally NetworkDynamics only compares such a default with the result after the solve and warns if they don't match. If you pass `constrain_obs_overrides=true` to [`initialize_component`](@ref) or [`initialize_componentwise`](@ref), an observable value given through `default_overrides` becomes the constraint `obs - value = 0` instead. This is handy when the defaults alone leave the split between several parts of a component open, e.g. how much current each of two injectors at one bus supplies. Defaults on observables from the component metadata always stay checks.
+
 
 #### Guess Formulas (`GuessFormula`)
 
