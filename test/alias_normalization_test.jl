@@ -942,6 +942,20 @@ end
     @test_throws r"could not be resolved" init(identity; x=nothing)
 end
 
+@testset "MTK metadata on an eliminated alias lands on the canonical symbol" begin
+    function aliased(; name)
+        @variables x(t) y(t)=3.0 [guess=1.5, description="alias"] out(t) [output=true] u(t) [input=true]
+        System([Dt(x) ~ u - x, y ~ x, out ~ 2x], t; name)
+    end
+    v = VertexModel(aliased(name=:s), [:u], [:out])
+    @test get_aliasmap(v) == Dict(:y => :x)
+    @test get_default(v, :x) == 3.0
+    @test get_guess(v, :x) == 1.5
+    @test get_default(v, :y) == 3.0
+    @test !has_default(v, :out)
+    @test get_metadata(v, :y, :description) == "alias"
+end
+
 @testset "symbolic indexing through aliases" begin
     @component function AliasVertex(; name)
         @variables begin

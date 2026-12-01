@@ -621,7 +621,10 @@ Base.@nospecializeinfer function _construct_comp(::Type{T}, @nospecialize(kwargs
     end
 
     c = T(args...)
-    isempty(c.aliasmap) || assert_aliasmap_compat(c, c.aliasmap)
+    if !isempty(c.aliasmap)
+        assert_aliasmap_compat(c, c.aliasmap)
+        canonicalize_symmetadata!(c)
+    end
     check && chk_component(c; ad=false)
     return c
 end
@@ -681,7 +684,12 @@ Base.@nospecializeinfer function _fill_defaults(T, @nospecialize(kwargs))
     _maybewrap!(dict, :outsym, Union{Symbol,Pair}; allownt=T <: EdgeModel)
     _maybewrap!(dict, :obssym, Symbol)
 
-    symmetadata = get!(dict, :symmetadata, Dict{Symbol,Dict{Symbol,Any}}())
+    # copied, since construction fills and canonicalizes it in place
+    symmetadata = Dict{Symbol,Dict{Symbol,Any}}()
+    for (s, md) in get(dict, :symmetadata, ())
+        symmetadata[s] = Dict{Symbol,Any}(md)
+    end
+    dict[:symmetadata] = symmetadata
 
     metadata = try
         convert(Dict{Symbol,Any}, get!(dict, :metadata, Dict{Symbol,Any}()))

@@ -11,7 +11,8 @@ touches a value.
 Components compiled from ModelingToolkit undergo alias elimination: many user-visible
 symbols survive only as *observed* symbols which are pure aliases of a settable symbol. The
 aliasmap records that relationship so that the initialization pipeline can canonicalize user
-input regardless of which member of an alias class it was written against.
+input regardless of which member of an alias class it was written against. Defaults,
+guesses, inits and bounds are stored on the canonical symbol only.
 
 A canonical symbol is a settable symbol of the component — a state, parameter, input or
 output — whenever the alias class has one; it *must* be that member, else
@@ -24,6 +25,11 @@ the same symbol.
 Passed to the component constructors as the `aliasmap` keyword, see [`get_aliasmap`](@ref).
 """
 const AliasMap = Dict{Symbol, Symbol}
+
+# Metadata about the value of a variable. The members of an alias class are one variable, so
+# these keys are stored once, on the canonical symbol. Everything else (description, unit, ...)
+# stays on the name it was set on.
+const ALIASED_METADATA = (:default, :guess, :init, :bounds, :default_from)
 
 """
     settable_symbols(c::ComponentModel)
@@ -71,6 +77,52 @@ function assert_aliasmap_compat(c::ComponentModel, am::AliasMap)
         end
     end
     am
+end
+
+"""
+    canonicalize_symmetadata!(c::ComponentModel)
+
+Move the `ALIASED_METADATA` written on an alias onto its canonical symbol, so that
+each alias class holds at most one of each. Runs once at construction; afterwards the metadata
+accessors keep it that way. Values on several members of a class must agree, except guesses,
+where the canonical member's value wins.
+"""
+function canonicalize_symmetadata!(c::ComponentModel)
+    am = get_aliasmap(c)
+    md = symmetadata(c)
+    any(s -> haskey(md, s), keys(am)) || return c
+
+    for key in ALIASED_METADATA
+        aliased = [s for s in keys(am) if haskey(md, s) && haskey(md[s], key)]
+        isempty(aliased) && continue
+
+        # the values of every class concerned, canonical member included for the conflict check
+        vals = Dict{Symbol,Any}()
+        for s in aliased
+            vals[s] = md[s][key]
+            canonical = am[s]
+            if haskey(md, canonical) && haskey(md[canonical], key)
+                vals[canonical] = md[canonical][key]
+            end
+        end
+        if key === :bounds
+            merged = normalize_bounds(am, vals)
+        else
+            on_conflict = key === :guess ? :keepfirst : :error
+            merged = normalize_valuedict(am, vals; what=key, on_conflict)
+        end
+
+        for s in aliased
+            delete!(md[s], key)
+            if isempty(md[s])
+                delete!(md, s)
+            end
+        end
+        for (canonical, val) in merged
+            get!(md, canonical, Dict{Symbol,Any}())[key] = val
+        end
+    end
+    c
 end
 
 # Tolerances for comparing two values which land on the same canonical symbol.
@@ -130,6 +182,8 @@ multiple members of one alias class must agree in both endpoints.
 function normalize_bounds(am::AliasMap, d; verbose=false, io=stdout)
     _normalize_symdict(am, d, :bound, :error, verbose, io)
 end
+normalize_valuedict(::AliasMap, ::Nothing; kwargs...) = nothing
+normalize_bounds(::AliasMap, ::Nothing; kwargs...) = nothing
 
 # Shared skeleton of the two `normalize_*` functions above: move each aliased key onto its
 # canonical symbol, checking values which collide there for agreement.
@@ -197,7 +251,10 @@ end
 # NaN counts as equal to NaN here: `resolve_rules` asks `!_agree` whether a value moved, and
 # without this clause a NaN would look like it keeps changing forever.
 _agree(v1::Real, v2::Real) = isapprox(v1, v2; rtol=ALIAS_RTOL, atol=ALIAS_ATOL) || (isnan(v1) && isnan(v2))
-_agree(v1::Tuple, v2::Tuple) = all(splat(_agree), zip(v1, v2))
+# bounds may be given as tuples or vectors
+function _agree(v1::Union{Tuple,AbstractVector}, v2::Union{Tuple,AbstractVector})
+    length(v1) == length(v2) && all(splat(_agree), zip(v1, v2))
+end
 _agree(v1, v2) = isequal(v1, v2) # `nothing` markers and anything else exotic
 
 _valstring(v::Real) = str_significant(v; sigdigits=5, phantom_minus=true)

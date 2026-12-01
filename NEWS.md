@@ -22,6 +22,11 @@
 - `InitFormula` and `GuessFormula` compare and hash by their fields, so `setdiff`, `Set` and `unique` work on them ([#453]).
 - New keyword `constrain_obs_defaults` for `initialize_component[!]` and `initialize_componentwise[!]`. With
   `true`, defaults on observables become init constraints instead of being checked after the solve ([#455]).
+- Defaults, guesses, inits and bounds of an alias class are stored once, on its canonical symbol.
+  The accessors (`set_default!`, `get_guess`, …) accept any member of the class, and values
+  written on aliases are moved over when the component is built. `get_defaults_dict` and `show`
+  therefore list the canonical symbol, not the alias the value was set on. Conflicting defaults
+  on one class now error at construction.
 
 [#445]: https://github.com/JuliaDynamics/NetworkDynamics.jl/pull/445
 [#446]: https://github.com/JuliaDynamics/NetworkDynamics.jl/pull/446

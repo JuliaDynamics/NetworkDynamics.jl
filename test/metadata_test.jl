@@ -549,4 +549,79 @@ end
         @test get_aliasmap(nw, VIndex(1)) === get_aliasmap(NetworkDynamics.getcomp(nw, VIndex(1)))
         @test get_aliasmap(nw, EIndex(1)) == AliasMap()
     end
+    @testset "values live on the canonical symbol" begin
+        # deliberately fake aliases: only the bookkeeping is tested here
+        vm = VertexModel(cf; aliasmap=AliasMap(:Pdamping => :Pmech))
+        set_default!(vm, :Pdamping, 5.0)
+        @test get_default(vm, :Pmech) == 5.0
+        @test get_default(vm, :Pdamping) == 5.0
+        @test !haskey(NetworkDynamics.symmetadata(vm)[:Pdamping], :default)
+        set_bounds!(vm, :Pdamping, (0, 10))
+        @test get_bounds(vm, :Pmech) == (0, 10)
+        delete_default!(vm, :Pdamping)
+        @test !has_default(vm, :Pmech)
+        # other metadata stays on the name it was set on
+        @test get_metadata(vm, :Pdamping, :description) == "Damping Power (observed)"
+        # network level accessors go the same way
+        nw = Network(path_graph(2), [vm, copy(vm)], Lib.line_mtk())
+        set_default!(nw, VIndex(1, :Pdamping), 3.0)
+        @test get_default(nw, VIndex(1, :Pmech)) == 3.0
+    end
+
+    @testset "construction moves values to the canonical symbol" begin
+        f = (du, u, in, p, t) -> (du[1] = -u[1] + p[1])
+        g = (o, u, in, p, t) -> (o[1] = u[1])
+        obsf = (o, u, in, p, t) -> (o[1] = u[1]; o[2] = 2u[1]; o[3] = 2u[1])
+        # :a is an alias of the state :x, :c of the observable :b, :d of the parameter :p
+        mk(md) = VertexModel(; f, g, obsf, sym=[:x], psym=[:p => 1.0], outsym=[:y],
+                             obssym=[:a, :b, :c, :d],
+                             aliasmap=AliasMap(:a => :x, :c => :b, :d => :p), symmetadata=md)
+
+        inner = Dict{Symbol,Any}(:default => 2.0, :guess => 3.0, :description => "kept")
+        outer = Dict(:a => inner, :c => Dict{Symbol,Any}(:default => 4.0, :bounds => [0, 5]),
+                     :d => Dict{Symbol,Any}(:default_from => (:hub, :q)))
+        vm = mk(outer)
+        @test get_default(vm, :x) == 2.0
+        @test get_guess(vm, :x) == 3.0
+        @test get_metadata(vm, :a, :description) == "kept"
+        @test get_default(vm, :b) == 4.0
+        @test get_bounds(vm, :b) == [0, 5]
+        @test get_default_from(vm, :p) == (:hub, :q)
+        @test get_defaults_dict(vm) == Dict(:x => 2.0, :b => 4.0, :p => 1.0)
+        # the caller's dicts are not touched
+        @test haskey(inner, :default)
+        @test haskey(outer, :a) && !haskey(outer, :x)
+
+        # agreeing values merge, conflicting defaults error, the canonical guess wins
+        vm = mk(Dict(:a => Dict{Symbol,Any}(:default => 1.0), :x => Dict{Symbol,Any}(:default => 1.0)))
+        @test get_default(vm, :x) == 1.0
+        @test_throws ArgumentError mk(Dict(:a => Dict{Symbol,Any}(:default => 1.0),
+                                           :x => Dict{Symbol,Any}(:default => 2.0)))
+        vm = mk(Dict(:a => Dict{Symbol,Any}(:guess => 1.0), :x => Dict{Symbol,Any}(:guess => 2.0)))
+        @test get_guess(vm, :x) == 2.0
+        # bounds compare as tuples, whichever way they were given
+        vm = mk(Dict(:a => Dict{Symbol,Any}(:bounds => [0, 1]), :x => Dict{Symbol,Any}(:bounds => (0, 1))))
+        @test get_bounds(vm, :x) == (0, 1)
+        @test_throws ArgumentError mk(Dict(:a => Dict{Symbol,Any}(:bounds => (0, 1)),
+                                           :x => Dict{Symbol,Any}(:bounds => (0, 2))))
+        @test_throws ArgumentError mk(Dict(:a => Dict{Symbol,Any}(:init => 1.0),
+                                           :x => Dict{Symbol,Any}(:init => 2.0)))
+
+        # an override on the root replaces a default written on the alias, so a second
+        # init sees one value for the class
+        f_in = (du, u, in, p, t) -> (du[1] = -u[1] + p[1] + in[1])
+        vm = VertexModel(; f=f_in, g, obsf, sym=[:x], psym=[:p], insym=[:i => 0.0], outsym=[:y],
+                         obssym=[:a, :b, :c], aliasmap=AliasMap(:a => :x, :c => :b),
+                         symmetadata=Dict(:a => Dict{Symbol,Any}(:default => 1.0)))
+        set_guess!(vm, :p, 0.0)
+        set_guess!(vm, :y, 0.0)
+        initialize_component!(vm; default_overrides=Dict(:x => 2.0), verbose=false)
+        initialize_component!(vm; verbose=false)
+        @test get_default(vm, :a) == 2.0
+        @test get_init(vm, :p) ≈ 2.0
+        # a removal marker on the alias removes the class's default
+        set_guess!(vm, :x, 0.0)
+        initialize_component!(vm; default_overrides=Dict(:a => nothing, :p => 2.0), verbose=false)
+        @test !has_default(vm, :x)
+    end
 end

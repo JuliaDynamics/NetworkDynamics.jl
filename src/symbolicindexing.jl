@@ -217,8 +217,9 @@ function _get_appropriate_dict(cidx, cm; guess, apply_formulas, verbose, additio
     combined_initf = apply_formulas ? collect_formulas(metadata_initf, additional_initformula) : nothing
     if apply_formulas
         verbose && !isnothing(combined_initf) && println("Applying InitFormulas for $(cidx) ($(cm.name))...")
-        # called even without formulas: a `default` on a scaled alias only reaches its canonical
-        # symbol through the graph, and that has to happen before `valid_keys` drops it
+        # called even without InitFormulas: the obsrules can carry a default on an observable
+        # over to a state or parameter (e.g. θ = 0.5 with θ ~ -u_r gives u_r), and that has to
+        # happen before `valid_keys` drops the observable
         extend_knowns_by_formulas!(defaults, cm, combined_initf;
                                    am, targets=valid_keys, error_unresolvable=false, verbose)
     end

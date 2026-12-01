@@ -847,6 +847,15 @@ function initialize_component!(cf;
                               io=stdout,
                               kwargs...)
 
+    # metadata is stored on canonical symbols, so everything passed in is compared as such
+    am = get_aliasmap(cf)
+    defaults = normalize_valuedict(am, defaults; what=:default, verbose, io)
+    guesses  = normalize_valuedict(am, guesses; what=:guess, on_conflict=:keepfirst, verbose, io)
+    bounds   = normalize_bounds(am, bounds; verbose, io)
+    default_overrides = normalize_valuedict(am, default_overrides; what=:default, verbose, io)
+    guess_overrides   = normalize_valuedict(am, guess_overrides; what=:guess, on_conflict=:keepfirst, verbose, io)
+    bound_overrides   = normalize_bounds(am, bound_overrides; verbose, io)
+
     # Synchronize defaults, guesses, and bounds
     _sync_metadata!(cf, defaults, get_defaults_dict, set_default!, delete_default!, "default", verbose, io)
     _sync_metadata!(cf, guesses,  get_guesses_dict,  set_guess!,   delete_guess!,   "guess",   verbose, io)
