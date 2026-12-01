@@ -592,7 +592,7 @@ end
         @test haskey(inner, :default)
         @test haskey(outer, :a) && !haskey(outer, :x)
 
-        # agreeing values merge, conflicting defaults error, the canonical guess wins
+        # agreeing values merge, conflicting defaults error, the canonical guess and init win
         vm = mk(Dict(:a => Dict{Symbol,Any}(:default => 1.0), :x => Dict{Symbol,Any}(:default => 1.0)))
         @test get_default(vm, :x) == 1.0
         @test_throws ArgumentError mk(Dict(:a => Dict{Symbol,Any}(:default => 1.0),
@@ -604,8 +604,8 @@ end
         @test get_bounds(vm, :x) == (0, 1)
         @test_throws ArgumentError mk(Dict(:a => Dict{Symbol,Any}(:bounds => (0, 1)),
                                            :x => Dict{Symbol,Any}(:bounds => (0, 2))))
-        @test_throws ArgumentError mk(Dict(:a => Dict{Symbol,Any}(:init => 1.0),
-                                           :x => Dict{Symbol,Any}(:init => 2.0)))
+        vm = mk(Dict(:a => Dict{Symbol,Any}(:init => 1.0), :x => Dict{Symbol,Any}(:init => 2.0)))
+        @test get_init(vm, :x) == 2.0
 
         # an override on the root replaces a default written on the alias, so a second
         # init sees one value for the class

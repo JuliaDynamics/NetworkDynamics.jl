@@ -1225,7 +1225,7 @@ function ff_to_constraint(v::VertexModel)
     newsym = vcat(sym(v), outsym(v))
     VertexModel(; f=newf, g=newg, sym=newsym, mass_matrix, name=v.name,
         psym=v.psym, obsf=v.obsf, obssym=v.obssym, insym=v.insym,
-        metadata=v.metadata, symmetadata=v.symmetadata)
+        aliasmap=v.aliasmap, metadata=v.metadata, symmetadata=v.symmetadata)
 end
 
 function _newf(::PureFeedForward, f, g, dim)

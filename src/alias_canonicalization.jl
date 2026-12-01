@@ -84,8 +84,8 @@ end
 
 Move the `ALIASED_METADATA` written on an alias onto its canonical symbol, so that
 each alias class holds at most one of each. Runs once at construction; afterwards the metadata
-accessors keep it that way. Values on several members of a class must agree, except guesses,
-where the canonical member's value wins.
+accessors keep it that way. Values on several members of a class must agree, except guesses and
+inits, where the canonical member's value wins.
 """
 function canonicalize_symmetadata!(c::ComponentModel)
     am = get_aliasmap(c)
@@ -108,7 +108,7 @@ function canonicalize_symmetadata!(c::ComponentModel)
         if key === :bounds
             merged = canonicalize_bounds(am, vals)
         else
-            on_conflict = key === :guess ? :keepfirst : :error
+            on_conflict = key in (:guess, :init) ? :keepfirst : :error
             merged = canonicalize_valuedict(am, vals; what=key, on_conflict)
         end
 
