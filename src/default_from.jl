@@ -63,6 +63,11 @@ function _default_from_formulas(nw, c, cidx, is_edge, default_overrides; verbose
         # over the source's metadata default (skip if neither carries a value yet). The entry may
         # name the source parameter or one of its aliases.
         override_idx = _find_override(default_overrides, srcvidx, srcvm, srcsym)
+        if !isnothing(override_idx) && isnothing(default_overrides[override_idx])
+            throw(ArgumentError(
+                "default_from = $(repr(spec)) on :$p of $(c.name): default_overrides removes the \
+                 source value $override_idx, so there is nothing to copy."))
+        end
         val = if !isnothing(override_idx)
             default_overrides[override_idx]
         elseif has_default(srcvm, srcsym)

@@ -1244,9 +1244,9 @@ function _newf(::PureFeedForward, f, g, dim)
 end
 function _newf(::FeedForward, f, g, dim)
     @closure (du, u, esum, p, t) -> begin
+        uf = @view u[1:dim]
         if !isnothing(f)
             duf = @view du[1:dim]
-            uf = @view u[1:dim]
             f(duf, uf, esum, p, t)
         end
         dug = @view du[dim+1:end]

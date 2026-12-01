@@ -169,6 +169,12 @@ end
         @test_throws ArgumentError initialize_componentwise(nw)
     end
 
+    # an override removing the source value leaves nothing to copy → error
+    let nw = Network(path_graph(2), hubs(), M.mkline(:src))
+        ov = Dict(VIndex(1, :S_b) => nothing)
+        @test_throws ArgumentError initialize_componentwise(nw; default_overrides=ov)
+    end
+
     # :src / :dst on a *vertex* parameter → error
     let
         old = NetworkDynamics.CHECK_COMPONENT[]; NetworkDynamics.CHECK_COMPONENT[] = false
