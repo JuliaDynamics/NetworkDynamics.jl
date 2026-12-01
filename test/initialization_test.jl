@@ -845,12 +845,12 @@ end
         @test_throws ArgumentError NetworkDynamics.assert_guessformula_compat(swing_model, invalid_output)
 
         # GuessFormulas may read observables: those are expanded to their settable roots at
-        # init time, see `normalize` and test/alias_normalization_test.jl
+        # init time, see `canonicalize_valuedict` and test/alias_canonicalization_test.jl
         valid_observable_input = @guessformula :θ = :Pdamping / 10  # Pdamping is observable
         @test NetworkDynamics.assert_guessformula_compat(swing_model, valid_observable_input) == valid_observable_input
 
         # writing an observable pins it as a hint, valid for GuessFormulas just as for
-        # InitFormulas (see test/alias_normalization_test.jl)
+        # InitFormulas (see test/alias_canonicalization_test.jl)
         observable_pin = @guessformula :Pdamping = 1.0  # Pdamping is observable
         @test NetworkDynamics.assert_guessformula_compat(swing_model, observable_pin) == observable_pin
 

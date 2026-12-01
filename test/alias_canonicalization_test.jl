@@ -1,9 +1,9 @@
 using NetworkDynamics
-using NetworkDynamics: AliasMap, canonicalize, normalize_valuedict, normalize_bounds
+using NetworkDynamics: AliasMap, canonicalize, canonicalize_valuedict, canonicalize_bounds
 using ForwardDiff
 using Test
 
-# This file has two halves. Up to the "formula normalization" section the primitives under
+# This file has two halves. Up to the "formula canonicalization" section the primitives under
 # test are pure functions of an AliasMap and a Dict: no component, no Symbolics and
 # (deliberately, cf. I10) no ModelingToolkit is involved. Everything from there on needs a
 # compiled component and hence MTK.
@@ -22,36 +22,36 @@ using Test
     @test canonicalize(AliasMap(), :θ) == :θ
 end
 
-@testset "normalize_valuedict" begin
+@testset "canonicalize_valuedict" begin
     @testset "moves values onto the canonical symbol" begin
         # members of a class are one variable, so the value travels untouched
         am = AliasMap(:θ => :u_r, :s => :x)
         d = Dict(:θ => 0.3, :s => 5.0, :u_i => 1.0)
-        @test normalize_valuedict(am, d) == Dict(:u_r => 0.3, :x => 5.0, :u_i => 1.0)
+        @test canonicalize_valuedict(am, d) == Dict(:u_r => 0.3, :x => 5.0, :u_i => 1.0)
         @test d == Dict(:θ => 0.3, :s => 5.0, :u_i => 1.0) # I3: input untouched
     end
 
     @testset "pass-through" begin
         d = Dict(:θ => 0.3, :nonalias_obs => 1.0)
         # empty map is the zero-work path (I1) and hands back the very same dict
-        @test normalize_valuedict(AliasMap(), d) === d
+        @test canonicalize_valuedict(AliasMap(), d) === d
         # non-alias keys survive a non-empty map, so `broken_observable_defaults` keeps
         # seeing defaults placed on genuinely algebraic observables
-        @test normalize_valuedict(AliasMap(:other => :x), d) == d
+        @test canonicalize_valuedict(AliasMap(:other => :x), d) == d
     end
 
     @testset "collisions (I5)" begin
         am = AliasMap(:a => :b)
 
         # one variable, so its members must simply carry the same value
-        @test normalize_valuedict(am, Dict(:a => 1.0, :b => 1.0)) == Dict(:b => 1.0)
-        @test_throws ArgumentError normalize_valuedict(am, Dict(:a => 1.0, :b => -1.0))
+        @test canonicalize_valuedict(am, Dict(:a => 1.0, :b => 1.0)) == Dict(:b => 1.0)
+        @test_throws ArgumentError canonicalize_valuedict(am, Dict(:a => 1.0, :b => -1.0))
 
         # tolerances: agreement is approximate, roundoff between the two must not throw
-        @test normalize_valuedict(am, Dict(:a => 1.0, :b => 1.0 + 1e-14))[:b] ≈ 1.0
+        @test canonicalize_valuedict(am, Dict(:a => 1.0, :b => 1.0 + 1e-14))[:b] ≈ 1.0
 
         err = try
-            normalize_valuedict(am, Dict(:a => 1.0, :b => 5.0); what=:default)
+            canonicalize_valuedict(am, Dict(:a => 1.0, :b => 5.0); what=:default)
             nothing
         catch e
             e
@@ -69,79 +69,79 @@ end
         # order: the canonical symbol wins over any alias ...
         am = AliasMap(:a => :b)
         for _ in 1:20
-            @test normalize_valuedict(am, Dict(:a => 1.0, :b => 1.0 + 1e-14))[:b] == 1.0 + 1e-14
+            @test canonicalize_valuedict(am, Dict(:a => 1.0, :b => 1.0 + 1e-14))[:b] == 1.0 + 1e-14
         end
         # ... and between two aliases the sorted-first one does
         am2 = AliasMap(:a => :x, :z => :x)
         for _ in 1:20
-            @test normalize_valuedict(am2, Dict(:a => 1.0, :z => 1.0 + 1e-14))[:x] == 1.0
+            @test canonicalize_valuedict(am2, Dict(:a => 1.0, :z => 1.0 + 1e-14))[:x] == 1.0
         end
     end
 
     @testset "on_conflict=:keepfirst drops instead of erroring (guesses)" begin
         am = AliasMap(:a => :b)
         # inconsistent members would throw under :error, but a soft seed just keeps one
-        @test normalize_valuedict(am, Dict(:a => 1.0, :b => 5.0); on_conflict=:keepfirst) ==
+        @test canonicalize_valuedict(am, Dict(:a => 1.0, :b => 5.0); on_conflict=:keepfirst) ==
               Dict(:b => 5.0)  # value on the canonical symbol wins
         # deterministic winner between two aliases: sorted-first
         am2 = AliasMap(:a => :x, :z => :x)
         for _ in 1:20
-            @test normalize_valuedict(am2, Dict(:a => 1.0, :z => 7.0); on_conflict=:keepfirst) ==
+            @test canonicalize_valuedict(am2, Dict(:a => 1.0, :z => 7.0); on_conflict=:keepfirst) ==
                   Dict(:x => 1.0)
         end
         # the drop is noted under verbose, silent otherwise
         d = Dict(:a => 1.0, :b => 5.0)
-        out = sprint(io -> normalize_valuedict(am, d; what=:guess, on_conflict=:keepfirst, verbose=true, io))
+        out = sprint(io -> canonicalize_valuedict(am, d; what=:guess, on_conflict=:keepfirst, verbose=true, io))
         @test occursin("conflicting dropped", out) && occursin("a", out) && occursin("b", out)
-        @test sprint(io -> normalize_valuedict(am, d; on_conflict=:keepfirst, io)) == ""
+        @test sprint(io -> canonicalize_valuedict(am, d; on_conflict=:keepfirst, io)) == ""
         # agreeing members still merge silently (no spurious drop line)
-        out2 = sprint(io -> normalize_valuedict(am, Dict(:a => 1.0, :b => 1.0); on_conflict=:keepfirst, verbose=true, io))
+        out2 = sprint(io -> canonicalize_valuedict(am, Dict(:a => 1.0, :b => 1.0); on_conflict=:keepfirst, verbose=true, io))
         @test !occursin("dropped", out2)
     end
 
     @testset "nothing markers follow their key" begin
         am = AliasMap(:a => :b)
         d = Dict{Symbol,Union{Float64,Nothing}}(:a => nothing, :c => 1.0)
-        @test normalize_valuedict(am, d) == Dict(:b => nothing, :c => 1.0)
+        @test canonicalize_valuedict(am, d) == Dict(:b => nothing, :c => 1.0)
         # two removal markers in one class agree, remove-vs-set does not
-        @test_throws ArgumentError normalize_valuedict(am, Dict{Symbol,Any}(:a => nothing, :b => 1.0))
+        @test_throws ArgumentError canonicalize_valuedict(am, Dict{Symbol,Any}(:a => nothing, :b => 1.0))
     end
 
     @testset "verbose reports the moves" begin
         am = AliasMap(:θ => :u_r)
         out = sprint() do io
-            normalize_valuedict(am, Dict(:θ => 0.3); what=:default, verbose=true, io)
+            canonicalize_valuedict(am, Dict(:θ => 0.3); what=:default, verbose=true, io)
         end
         @test occursin("θ", out) && occursin("u_r", out) && occursin("0.3", out)
         # silent by default
-        @test sprint(io -> normalize_valuedict(am, Dict(:θ => 0.3); io)) == ""
+        @test sprint(io -> canonicalize_valuedict(am, Dict(:θ => 0.3); io)) == ""
     end
 end
 
-@testset "normalize_bounds" begin
+@testset "canonicalize_bounds" begin
     @testset "moves intervals onto the canonical symbol" begin
         # both endpoints travel untouched: an alias is the same variable
         am = AliasMap(:θ => :u_r, :s => :x)
         d = Dict(:θ => (-1.0, 2.0), :s => (5.0, 10.0), :u_i => (0.0, 1.0))
-        @test normalize_bounds(am, d) == Dict(:u_r => (-1.0, 2.0), :x => (5.0, 10.0), :u_i => (0.0, 1.0))
+        @test canonicalize_bounds(am, d) == Dict(:u_r => (-1.0, 2.0), :x => (5.0, 10.0), :u_i => (0.0, 1.0))
         @test d[:θ] == (-1.0, 2.0) # I3
     end
 
     @testset "collisions" begin
         am = AliasMap(:a => :b)
-        @test normalize_bounds(am, Dict(:a => (-1.0, 2.0), :b => (-1.0, 2.0))) == Dict(:b => (-1.0, 2.0))
+        @test canonicalize_bounds(am, Dict(:a => (-1.0, 2.0), :b => (-1.0, 2.0))) == Dict(:b => (-1.0, 2.0))
         # one endpoint off is enough to conflict
-        @test_throws ArgumentError normalize_bounds(am, Dict(:a => (-1.0, 2.0), :b => (-1.0, 9.0)))
+        @test_throws ArgumentError canonicalize_bounds(am, Dict(:a => (-1.0, 2.0), :b => (-1.0, 9.0)))
     end
 
     @testset "pass-through" begin
         d = Dict(:θ => (0.0, 1.0))
-        @test normalize_bounds(AliasMap(), d) === d
+        @test canonicalize_bounds(AliasMap(), d) === d
     end
 end
 
 ####
-#### Formula normalization — needs a compiled component, hence MTK.
+#### Formula canonicalization — needs a compiled component, hence MTK.
 ####
 using ModelingToolkitBase
 using ModelingToolkitBase: t_nounits as t, D_nounits as Dt
@@ -181,7 +181,7 @@ end
 const VM = VertexModel(_anb, [:i_r], [:P])
 const AM = get_aliasmap(VM)
 
-@testset "InitConstraint needs no normalization" begin
+@testset "InitConstraint needs no canonicalization" begin
     c = @initconstraint :θ + :u_i     # θ = -u_r
     @test :θ ∈ obssym(VM)             # ... reached through the observable mapping
     res = zeros(1)
@@ -217,7 +217,7 @@ end
 end
 
 
-# `NWState` fills states/parameters from defaults and formulas, so it normalizes for the
+# `NWState` fills states/parameters from defaults and formulas, so it canonicalizes for the
 # same reasons `initialize_component` does — see `_get_appropriate_dict`.
 @testset "NWState" begin
     line = EdgeModel(g=AntiSymmetric((y, u_s, u_d, p, t) -> y .= 0.0), outsym=[:P], insym=[:P])
@@ -273,10 +273,10 @@ end
     end
 end
 
-# `initialize_component` normalizes values and formulas onto canonical settable symbols, so
+# `initialize_component` canonicalizes values and formulas onto canonical settable symbols, so
 # the init result does not depend on which member of an alias class a default/guess/formula
 # was written against. This is the component-init counterpart of the `NWState` testset above.
-@testset "initialize_component normalization" begin
+@testset "initialize_component canonicalization" begin
     # strip the MTK-declared defaults so each case controls its own values
     freshvm() = (v = copy(VM); foreach(s -> delete_metadata!(v, s, :default), [:u_r, :u_i, :Vset]); v)
     # a steady, fully-pinned surrounding: i_r = u_r keeps Dt(u_r)=0, u_i=0 keeps Dt(u_i)=0,
@@ -318,7 +318,7 @@ end
     end
 
     @testset "placement invariance: a constraint input" begin
-        # InitConstraints are not normalized, but reach an alias through the observable
+        # InitConstraints are not canonicalized, but reach an alias through the observable
         # mapping, so placement invariance holds there too (u_r free + guess, constraint pins)
         mk(con) = let v = base!(freshvm())
             set_guess!(v, :u_r, 0.1); add_initconstraint!(v, con); initialize_component(v; verbose=false)
@@ -427,7 +427,7 @@ end
     end
 
     # I1: a hand-built, non-MTK component has no aliasmap and no observable-input formulas, so
-    # normalization is a no-op and init is unaffected.
+    # canonicalization is a no-op and init is unaffected.
     @testset "empty-map component is unaffected (I1)" begin
         v = VertexModel(f=(du, u, in, p, t) -> du .= .-u .+ in, g=1:1,
                         sym=[:x], insym=[:i], outsym=[:o], name=:bare)
@@ -603,7 +603,7 @@ end
 #### whose settable survivor is the control state (`avr₊Efd`, `gov₊Pm`). A machine back-init
 #### formula produces them from the terminal condition; the AVR/governor back-init formulas
 #### consume them. The whole point: those formulas share no *raw* symbol with the machine
-#### one, yet must sort after it once normalization collapses the alias classes.
+#### one, yet must sort after it once canonicalization collapses the alias classes.
 ####
 @mtkmodel GenBusBase begin
     @variables begin

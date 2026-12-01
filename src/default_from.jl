@@ -61,7 +61,7 @@ function _default_from_formulas(nw, c, cidx, is_edge, default_overrides; verbose
 
         # Two-step read: a composition-layer `default_overrides` entry for the source index wins
         # over the source's metadata default (skip if neither carries a value yet). NB: overrides
-        # are not alias-normalized (a known v1 gap) — the key must match `srcsym` exactly.
+        # are not canonicalized (a known v1 gap) — the key must match `srcsym` exactly.
         override_idx = VIndex(srcvidx, srcsym)
         val = if default_overrides isa AbstractDict && haskey(default_overrides, override_idx)
             default_overrides[override_idx]
