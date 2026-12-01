@@ -76,6 +76,15 @@ end
     nw = Network(path_graph(2), [M.mkhub(100.0, :hub1), M.mkhub(200.0, :hub2)], M.mkline(:src))
     s = initialize_componentwise(nw; default_overrides=Dict(VIndex(1, :S_b) => 999.0))
     @test s[EIndex(1, :S_b)] == 999.0
+
+    # the override may name an alias of the source parameter
+    hub = VertexModel(f=hubf, sym=[:u=>0.0], insym=[:i=>0.0], g=1:1, psym=[:S_b=>100.0],
+                      obssym=[:base], obsf=(o, u, in, p, t) -> (o[1] = p[1]; nothing),
+                      aliasmap=Dict(:base => :S_b), name=:hub1)
+    nw = Network(path_graph(2), [hub, M.mkhub(200.0, :hub2)], M.mkline(:src))
+    s = initialize_componentwise(nw; default_overrides=Dict(VIndex(1, :base) => 999.0))
+    @test s[VIndex(1, :S_b)] == 999.0
+    @test s[EIndex(1, :S_b)] == 999.0
 end
 
 @testset "valueless source is skipped (no formula built)" begin
