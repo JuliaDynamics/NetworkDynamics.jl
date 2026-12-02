@@ -41,12 +41,12 @@ function _structural_key(sys, inputss, outputss, kwargs)
         map(x -> getname.(x), outputss),
         NamedTuple(kwargs)
     )
-    _structural_hash(sys, hash(args))
+    NetworkDynamics.structural_hash(sys, hash(args))
 end
 
 # Hashes every structural property of `sys`, then the metadata of its variables. The name of
 # `sys` itself does not count, children are hashed together with their name.
-function _structural_hash(sys, h::UInt)
+function NetworkDynamics.structural_hash(sys, h::UInt=zero(UInt))
     # build incremental hash of all structural properties (recurses on system)
     for (name, prop) in pairs(STRUCTURAL_PROPERTIES)
         h = _hash_property(name, prop(sys), h)
@@ -74,7 +74,7 @@ function _hash_property(name, x, h)
         hash(x, h)
     end
 end
-_hash_child(child, h) = _structural_hash(child, hash(nameof(child), h))
+_hash_child(child, h) = NetworkDynamics.structural_hash(child, hash(nameof(child), h))
 
 # The systems in a connection equation hash by identity. Their names are enough to describe
 # the connection, since the systems themselves are hashed as children.

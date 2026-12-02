@@ -231,7 +231,7 @@ end
 # every instance has for itself. A difference means that the hit gave a wrong result.
 function _check_cached(hit, fresh, modelname)
     diff = String[]
-    if _structural_hash(hit, zero(UInt)) != _structural_hash(fresh, zero(UInt))
+    if NetworkDynamics.structural_hash(hit) != NetworkDynamics.structural_hash(fresh)
         push!(diff, "structure")
     elseif !_varmeta_isequal(hit, fresh)
         push!(diff, "variable metadata")

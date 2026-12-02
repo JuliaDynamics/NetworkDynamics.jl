@@ -15,7 +15,7 @@ function component_counts()
     built = filter(e -> !isnothing(e.value), collect(values(mtkext.COMPONENT_CACHE.entries)))
     (length(built), sum(e -> e.hits, built; init=0))
 end
-freshhash(sys) = mtkext._structural_hash(sys, zero(UInt))
+freshhash(sys) = NetworkDynamics.structural_hash(sys)
 # symbols of `sys` as they appear in its own equations, e.g. `machine₊M`
 sym(sys, name) = mtkext.getproperty_symbolic(sys, name; might_contain_toplevel_ns=false)
 defaultof(sys, name) = SymbolicUtils.unwrap_const(initial_conditions(sys)[sym(sys, name)])
