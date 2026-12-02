@@ -563,6 +563,17 @@ function with_mtk_cache end
 function mtk_cache_stats end
 function mtk_cache_mode end
 
+"""
+    NetworkDynamics.structural_hash(sys::System, h::UInt=zero(UInt))
+
+Hash of everything in the MTK system `sys` that the component build depends on, mixed into
+`h`. Two systems with the same hash build to the same component. They may still differ in
+default values, guesses and the name of `sys` itself, none of which is hashed.
+
+Not part of the public API.
+"""
+function structural_hash end
+
 # Replaced as a whole on every change, so lookups can read it without the lock.
 const CACHE_CONTEXTS = Ref(Pair{Symbol,Any}[])
 const CACHE_CONTEXTS_LOCK = ReentrantLock()
