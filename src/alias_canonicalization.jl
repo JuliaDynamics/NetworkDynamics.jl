@@ -11,11 +11,12 @@ touches a value.
 Components compiled from ModelingToolkit undergo alias elimination: many user-visible
 symbols survive only as *observed* symbols which are pure aliases of a settable symbol. The
 aliasmap records that relationship so that the initialization pipeline can canonicalize user
-input regardless of which member of an alias class it was written against.
+input regardless of which member of an alias class it was written against. Defaults,
+guesses, inits and bounds are stored on the canonical symbol only.
 
 A canonical symbol is a settable symbol of the component — a state, parameter, input or
 output — whenever the alias class has one; it *must* be that member, else
-[`normalize_valuedict`](@ref) would move a default onto a symbol with no slot behind it. A
+[`canonicalize_valuedict`](@ref) would move a default onto a symbol with no slot behind it. A
 class with no settable member (two names for one observable, e.g. an output port wired to an
 input port) canonicalizes onto its *terminal observable* instead: nothing can be stored
 there, but the names unify, so a formula writing one member and one reading another meet on
@@ -24,6 +25,11 @@ the same symbol.
 Passed to the component constructors as the `aliasmap` keyword, see [`get_aliasmap`](@ref).
 """
 const AliasMap = Dict{Symbol, Symbol}
+
+# Metadata about the value of a variable. The members of an alias class are one variable, so
+# these keys are stored once, on the canonical symbol. Everything else (description, unit, ...)
+# stays on the name it was set on.
+const ALIASED_METADATA = (:default, :guess, :init, :bounds, :default_from)
 
 """
     settable_symbols(c::ComponentModel)
@@ -73,6 +79,52 @@ function assert_aliasmap_compat(c::ComponentModel, am::AliasMap)
     am
 end
 
+"""
+    canonicalize_symmetadata!(c::ComponentModel)
+
+Move the `ALIASED_METADATA` written on an alias onto its canonical symbol, so that
+each alias class holds at most one of each. Runs once at construction; afterwards the metadata
+accessors keep it that way. Values on several members of a class must agree, except guesses and
+inits, where the canonical member's value wins.
+"""
+function canonicalize_symmetadata!(c::ComponentModel)
+    am = get_aliasmap(c)
+    md = symmetadata(c)
+    any(s -> haskey(md, s), keys(am)) || return c
+
+    for key in ALIASED_METADATA
+        aliased = [s for s in keys(am) if haskey(md, s) && haskey(md[s], key)]
+        isempty(aliased) && continue
+
+        # the values of every class concerned, canonical member included for the conflict check
+        vals = Dict{Symbol,Any}()
+        for s in aliased
+            vals[s] = md[s][key]
+            canonical = am[s]
+            if haskey(md, canonical) && haskey(md[canonical], key)
+                vals[canonical] = md[canonical][key]
+            end
+        end
+        if key === :bounds
+            merged = canonicalize_bounds(am, vals)
+        else
+            on_conflict = key in (:guess, :init) ? :keepfirst : :error
+            merged = canonicalize_valuedict(am, vals; what=key, on_conflict)
+        end
+
+        for s in aliased
+            delete!(md[s], key)
+            if isempty(md[s])
+                delete!(md, s)
+            end
+        end
+        for (canonical, val) in merged
+            get!(md, canonical, Dict{Symbol,Any}())[key] = val
+        end
+    end
+    c
+end
+
 # Tolerances for comparing two values which land on the same canonical symbol.
 const ALIAS_RTOL = 1e-10
 const ALIAS_ATOL = 1e-12
@@ -93,7 +145,7 @@ symbol is never itself an alias key.
 canonicalize(am::AliasMap, s::Symbol) = get(am, s, s)
 
 """
-    normalize_valuedict(am::AliasMap, d; what=:value, on_conflict=:error, verbose=false, io=stdout)
+    canonicalize_valuedict(am::AliasMap, d; what=:value, on_conflict=:error, verbose=false, io=stdout)
 
 Moves every value written on an alias symbol onto its canonical symbol, i.e. `d[alias] = v`
 becomes `d[canonical] = v`. Used for the `default`, `guess` and `init` dicts of the
@@ -115,23 +167,25 @@ the canonical symbol like any other and takes part in the collision check as an 
 value, so a marker and a real value on one class disagree: setting and removing a class in a
 single dict is a contradiction.
 
-See also: [`normalize_bounds`](@ref), [`canonicalize`](@ref).
+See also: [`canonicalize_bounds`](@ref), [`canonicalize`](@ref).
 """
-function normalize_valuedict(am::AliasMap, d; what::Symbol=:value, on_conflict::Symbol=:error, verbose=false, io=stdout)
-    _normalize_symdict(am, d, what, on_conflict, verbose, io)
+function canonicalize_valuedict(am::AliasMap, d; what::Symbol=:value, on_conflict::Symbol=:error, verbose=false, io=stdout)
+    _canonicalize_symdict(am, d, what, on_conflict, verbose, io)
 end
 
 """
-    normalize_bounds(am::AliasMap, d; verbose=false, io=stdout)
+    canonicalize_bounds(am::AliasMap, d; verbose=false, io=stdout)
 
-Like [`normalize_valuedict`](@ref), but for a dict of `(lb, ub)` bounds tuples. Bounds on
+Like [`canonicalize_valuedict`](@ref), but for a dict of `(lb, ub)` bounds tuples. Bounds on
 multiple members of one alias class must agree in both endpoints.
 """
-function normalize_bounds(am::AliasMap, d; verbose=false, io=stdout)
-    _normalize_symdict(am, d, :bound, :error, verbose, io)
+function canonicalize_bounds(am::AliasMap, d; verbose=false, io=stdout)
+    _canonicalize_symdict(am, d, :bound, :error, verbose, io)
 end
+canonicalize_valuedict(::AliasMap, ::Nothing; kwargs...) = nothing
+canonicalize_bounds(::AliasMap, ::Nothing; kwargs...) = nothing
 
-# Shared skeleton of the two `normalize_*` functions above: move each aliased key onto its
+# Shared skeleton of the two `canonicalize_*` functions above: move each aliased key onto its
 # canonical symbol, checking values which collide there for agreement.
 #
 # Iteration order matters for reproducibility: colliding values need only agree
@@ -139,7 +193,7 @@ end
 # depend on hash order. Hence two passes — canonical entries first, aliases after in sorted
 # order — which makes a value written on the canonical symbol itself always win, and sorted
 # order decide between competing aliases.
-function _normalize_symdict(am::AliasMap, d, what, on_conflict, verbose, io)
+function _canonicalize_symdict(am::AliasMap, d, what, on_conflict, verbose, io)
     isempty(am) && return d
 
     res = empty(d)
@@ -197,7 +251,10 @@ end
 # NaN counts as equal to NaN here: `resolve_rules` asks `!_agree` whether a value moved, and
 # without this clause a NaN would look like it keeps changing forever.
 _agree(v1::Real, v2::Real) = isapprox(v1, v2; rtol=ALIAS_RTOL, atol=ALIAS_ATOL) || (isnan(v1) && isnan(v2))
-_agree(v1::Tuple, v2::Tuple) = all(splat(_agree), zip(v1, v2))
+# bounds may be given as tuples or vectors
+function _agree(v1::Union{Tuple,AbstractVector}, v2::Union{Tuple,AbstractVector})
+    length(v1) == length(v2) && all(splat(_agree), zip(v1, v2))
+end
 _agree(v1, v2) = isequal(v1, v2) # `nothing` markers and anything else exotic
 
 _valstring(v::Real) = str_significant(v; sigdigits=5, phantom_minus=true)

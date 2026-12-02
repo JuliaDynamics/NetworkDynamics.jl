@@ -163,7 +163,7 @@ If `default=true` the state & parameter values are filled in the following order
     to fill remaining symbols. Inputs are looked up from defaults first, then
     guesses. Formulas whose inputs are still undefined are skipped.
 
-Values and formulas are alias-normalized first, so it does not matter which member of an
+Values and formulas are canonicalized first, so it does not matter which member of an
 alias class a `default`/`guess` was written against, nor whether a formula targets an alias
 or reads an observable. Note that no time is available here: a formula reading an
 observable which depends explicitly on time is skipped like any other unresolvable one.
@@ -201,7 +201,7 @@ function NWState(nw::Network;
 
     return s
 end
-# Values are alias-normalized here, like in `initialize_component`: which member of an alias
+# Values are canonicalized here, like in `initialize_component`: which member of an alias
 # class a value was written against should not decide whether it survives the `valid_keys`
 # filter below. Does nothing without an aliasmap.
 function _get_appropriate_dict(cidx, cm; guess, apply_formulas, verbose, additional_initformula=nothing)
@@ -209,7 +209,7 @@ function _get_appropriate_dict(cidx, cm; guess, apply_formulas, verbose, additio
     # states and parameters: all an `NWState` can hold, hence both what the passes below aim at
     # and what survives the filter at the end
     valid_keys = Set(vcat(sym(cm), psym(cm)))
-    defaults = normalize_valuedict(am, get_defaults_or_inits_dict(cm); what=:default, verbose)
+    defaults = canonicalize_valuedict(am, get_defaults_or_inits_dict(cm); what=:default, verbose)
     # fold the network-resolved `default_from` weak formulas (passed per component by the
     # constructor) into the component's own init formulas, so a `default_from` copy also
     # materializes on reconstruction — same combined set `initialize_component` uses.
@@ -217,13 +217,14 @@ function _get_appropriate_dict(cidx, cm; guess, apply_formulas, verbose, additio
     combined_initf = apply_formulas ? collect_formulas(metadata_initf, additional_initformula) : nothing
     if apply_formulas
         verbose && !isnothing(combined_initf) && println("Applying InitFormulas for $(cidx) ($(cm.name))...")
-        # called even without formulas: a `default` on a scaled alias only reaches its canonical
-        # symbol through the graph, and that has to happen before `valid_keys` drops it
+        # called even without InitFormulas: the obsrules can carry a default on an observable
+        # over to a state or parameter (e.g. θ = 0.5 with θ ~ -u_r gives u_r), and that has to
+        # happen before `valid_keys` drops the observable
         extend_knowns_by_formulas!(defaults, cm, combined_initf;
                                    am, targets=valid_keys, error_unresolvable=false, verbose)
     end
     if guess
-        guesses = normalize_valuedict(am, get_guesses_dict(cm); what=:guess, on_conflict=:keepfirst, verbose)
+        guesses = canonicalize_valuedict(am, get_guesses_dict(cm); what=:guess, on_conflict=:keepfirst, verbose)
         if apply_formulas
             guessf = has_guessformula(cm) ? get_guessformulas(cm) : nothing
             verbose && !isnothing(guessf) && println("Applying GuessFormulas for $(cidx) ($(cm.name))...")

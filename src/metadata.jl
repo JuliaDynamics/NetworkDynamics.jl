@@ -49,6 +49,7 @@ Throws an error if the symbol does not exist in the component model.
 """
 function has_metadata(c::ComponentModel, sym::Symbol, key::Symbol)
     _assert_symbol_exists(c, sym)
+    sym = _maybe_canonicalize_sym(c, sym, key)
     md = symmetadata(c)
     haskey(md, sym) && haskey(md[sym], key)
 end
@@ -73,6 +74,7 @@ Throws an error if the symbol does not exist in the component model.
 """
 function get_metadata(c::ComponentModel, sym::Symbol, key::Symbol)
     _assert_symbol_exists(c, sym)
+    sym = _maybe_canonicalize_sym(c, sym, key)
     symmetadata(c)[sym][key]
 end
 function get_metadata(c::ComponentModel, pattern::Union{String,Regex}, key::Symbol)
@@ -92,6 +94,10 @@ end
 Sets the metadata `key` for symbol `sym` to `value` in a component model,
 or for a symbol referenced by `sni` in a network.
 
+The keys `:default`, `:guess`, `:init`, `:bounds` and `:default_from` are stored on the
+canonical symbol when `sym` is an alias (see `NetworkDynamics.AliasMap`), and are read from
+there too.
+
 For component models, you can also use a `String` or `Regex` pattern to match symbol names:
 - String patterns use substring matching (e.g., `"δ"` matches `machine₊δ`)
 - Regex patterns use full regex matching (e.g., `r"P\$"` matches symbols ending with "P")
@@ -101,6 +107,7 @@ Throws an error if the symbol does not exist in the component model.
 """
 function set_metadata!(c::ComponentModel, sym::Symbol, key::Symbol, value)
     _assert_symbol_exists(c, sym)
+    sym = _maybe_canonicalize_sym(c, sym, key)
     d = get!(symmetadata(c), sym, Dict{Symbol,Any}())
     d[key] = value
 end
@@ -133,6 +140,7 @@ Throws an error if the symbol does not exist in the component model.
 """
 function delete_metadata!(c::ComponentModel, sym::Symbol, key::Symbol)
     _assert_symbol_exists(c, sym)
+    sym = _maybe_canonicalize_sym(c, sym, key)
     md = symmetadata(c)
     if haskey(md, sym) && haskey(md[sym], key)
         delete!(md[sym], key)
@@ -149,6 +157,10 @@ function delete_metadata!(c::ComponentModel, pattern::Union{String,Regex}, key::
 end
 delete_metadata!(nw::Network, sym::SymbolicIndex, key::Symbol) = delete_metadata!(getcomp(nw, sym), sym.subidx, key)
 
+function _maybe_canonicalize_sym(c::ComponentModel, sym::Symbol, key::Symbol)
+    key ∈ ALIASED_METADATA ? canonicalize(get_aliasmap(c), sym) : sym
+end
+
 """
     strip_metadata!(c::ComponentModel, key::Symbol)
 
@@ -164,7 +176,7 @@ end
 strip_metadata!(nw::Network, sym::SymbolicIndex, key::Symbol) = strip_metadata!(getcomp(nw, sym), key)
 
 # generate default methods for some per-symbol metadata fields
-for md in [:default, :guess, :init, :bounds, :default_from]
+for md in ALIASED_METADATA
     fname_has = Symbol(:has_, md)
     fname_get = Symbol(:get_, md)
     fname_set = Symbol(:set_, md, :!)

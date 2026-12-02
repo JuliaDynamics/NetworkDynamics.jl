@@ -621,7 +621,10 @@ Base.@nospecializeinfer function _construct_comp(::Type{T}, @nospecialize(kwargs
     end
 
     c = T(args...)
-    isempty(c.aliasmap) || assert_aliasmap_compat(c, c.aliasmap)
+    if !isempty(c.aliasmap)
+        assert_aliasmap_compat(c, c.aliasmap)
+        canonicalize_symmetadata!(c)
+    end
     check && chk_component(c; ad=false)
     return c
 end
@@ -681,7 +684,12 @@ Base.@nospecializeinfer function _fill_defaults(T, @nospecialize(kwargs))
     _maybewrap!(dict, :outsym, Union{Symbol,Pair}; allownt=T <: EdgeModel)
     _maybewrap!(dict, :obssym, Symbol)
 
-    symmetadata = get!(dict, :symmetadata, Dict{Symbol,Dict{Symbol,Any}}())
+    # copied, since construction fills and canonicalizes it in place
+    symmetadata = Dict{Symbol,Dict{Symbol,Any}}()
+    for (s, md) in get(dict, :symmetadata, ())
+        symmetadata[s] = Dict{Symbol,Any}(md)
+    end
+    dict[:symmetadata] = symmetadata
 
     metadata = try
         convert(Dict{Symbol,Any}, get!(dict, :metadata, Dict{Symbol,Any}()))
@@ -1217,7 +1225,7 @@ function ff_to_constraint(v::VertexModel)
     newsym = vcat(sym(v), outsym(v))
     VertexModel(; f=newf, g=newg, sym=newsym, mass_matrix, name=v.name,
         psym=v.psym, obsf=v.obsf, obssym=v.obssym, insym=v.insym,
-        metadata=v.metadata, symmetadata=v.symmetadata)
+        aliasmap=v.aliasmap, metadata=v.metadata, symmetadata=v.symmetadata)
 end
 
 function _newf(::PureFeedForward, f, g, dim)
@@ -1236,9 +1244,9 @@ function _newf(::PureFeedForward, f, g, dim)
 end
 function _newf(::FeedForward, f, g, dim)
     @closure (du, u, esum, p, t) -> begin
+        uf = @view u[1:dim]
         if !isnothing(f)
             duf = @view du[1:dim]
-            uf = @view u[1:dim]
             f(duf, uf, esum, p, t)
         end
         dug = @view du[dim+1:end]

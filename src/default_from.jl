@@ -60,10 +60,15 @@ function _default_from_formulas(nw, c, cidx, is_edge, default_overrides; verbose
         end
 
         # Two-step read: a composition-layer `default_overrides` entry for the source index wins
-        # over the source's metadata default (skip if neither carries a value yet). NB: overrides
-        # are not alias-normalized (a known v1 gap) — the key must match `srcsym` exactly.
-        override_idx = VIndex(srcvidx, srcsym)
-        val = if default_overrides isa AbstractDict && haskey(default_overrides, override_idx)
+        # over the source's metadata default (skip if neither carries a value yet). The entry may
+        # name the source parameter or one of its aliases.
+        override_idx = _find_override(default_overrides, srcvidx, srcvm, srcsym)
+        if !isnothing(override_idx) && isnothing(default_overrides[override_idx])
+            throw(ArgumentError(
+                "default_from = $(repr(spec)) on :$p of $(c.name): default_overrides removes the \
+                 source value $override_idx, so there is nothing to copy."))
+        end
+        val = if !isnothing(override_idx)
             default_overrides[override_idx]
         elseif has_default(srcvm, srcsym)
             get_default(srcvm, srcsym)
@@ -80,6 +85,20 @@ function _default_from_formulas(nw, c, cidx, is_edge, default_overrides; verbose
     formulas
 end
 _default_from_setter(p, val) = (out, u) -> (out[p] = val; nothing)
+
+# The key of `overrides` which sets `srcsym` of vertex `vidx`, directly or through an alias. If
+# several aliases carry a value, the source vertex's own init checks that they agree.
+function _find_override(overrides, vidx, vm, srcsym)
+    overrides isa AbstractDict || return nothing
+    direct = VIndex(vidx, srcsym)
+    haskey(overrides, direct) && return direct
+    for (alias, canonical) in get_aliasmap(vm)
+        canonical == srcsym || continue
+        key = VIndex(vidx, alias)
+        haskey(overrides, key) && return key
+    end
+    nothing
+end
 
 # `default_from` is only meaningful on a parameter (it weakly defaults it); anywhere else is a
 # mistake that would otherwise be silently ignored.

@@ -102,7 +102,7 @@ export @initformula, InitFormula
 export @guessformula, GuessFormula
 include("init_formulas.jl")
 
-include("alias_normalization.jl")
+include("alias_canonicalization.jl")
 
 include("init_resolution.jl")
 

@@ -52,7 +52,7 @@ if !BUILDKITE
     includetest!("initialization_test.jl");
     includetest!("callbacks_test.jl");
     includetest!("metadata_test.jl");
-    includetest!("alias_normalization_test.jl");
+    includetest!("alias_canonicalization_test.jl");
     includetest!("init_resolution_test.jl");
     includetest!("obsrules_test.jl");
     includetest!("dependency_aware_obsf_test.jl");
