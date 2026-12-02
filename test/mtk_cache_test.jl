@@ -226,9 +226,15 @@ end
         sys = NetworkDynamics.set_guessf(sys, x => 2a)
         NetworkDynamics.set_guessf(sys, x => 3a)
     end
+    # deprecation warnings from dependencies (e.g. on a Julia prerelease) are not ours to count
+    function warnings_of(f)
+        logs, _ = Test.collect_test_logs(f)
+        [string(l.message) for l in logs if l.level == Base.CoreLogging.Warn && l.group != :depwarn]
+    end
     NetworkDynamics.with_mtk_cache() do
-        @test_logs (:warn, r"conflicting definitions") VertexModel(conflicting(), [:i], [:y])
-        @test_logs VertexModel(conflicting(), [:i], [:y])
+        w = warnings_of(() -> VertexModel(conflicting(), [:i], [:y]))
+        @test length(w) == 1 && occursin("conflicting definitions", only(w))
+        @test isempty(warnings_of(() -> VertexModel(conflicting(), [:i], [:y])))
         @test compile_counts() == (1, 1)
         @test_logs (:info,) match_mode=:any VertexModel(conflicting(), [:i], [:y]; verbose=true)
         @test compile_counts() == (1, 1)
