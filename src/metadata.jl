@@ -114,6 +114,10 @@ function set_metadata!(c::ComponentModel, sym::Symbol, key::Symbol, value)
     if key === :default && !(haskey(d, :init) && isequal(d[:init], value))
         invalidate_snapshot!(c)
     end
+    # default_from acts like an init formula, a new source changes the problem
+    if key === :default_from && !(haskey(d, key) && isequal(d[key], value))
+        invalidate_snapshot!(c)
+    end
 
     d[key] = value
 end
@@ -150,7 +154,7 @@ function delete_metadata!(c::ComponentModel, sym::Symbol, key::Symbol)
     md = symmetadata(c)
     if haskey(md, sym) && haskey(md[sym], key)
         # removed default changes init problem, remove init makes state incomple
-        key ∈ (:default, :init) && invalidate_snapshot!(c)
+        key ∈ (:default, :default_from, :init) && invalidate_snapshot!(c)
         delete!(md[sym], key)
         if isempty(md[sym])
             delete!(md, sym)
@@ -177,8 +181,8 @@ How the last [`initialize_component!`](@ref) stored its result in `c`: `:traditi
 
 After a `:snapshot` writeback the `init` metadata holds the complete initialized state and is
 read ahead of the defaults. A snapshot only describes the init problem it was solved for, so
-changing a default, an init formula or an init constraint of the component removes all its
-`init` values again. The marker itself stays.
+changing a default, a `default_from`, an init formula or an init constraint of the component
+removes all its `init` values again. The marker itself stays.
 """
 init_writeback(c::ComponentModel) = get(metadata(c), :writeback, nothing)
 
@@ -193,7 +197,7 @@ end
 Remove all metadata of type `key` from the component.
 """
 function strip_metadata!(c::ComponentModel, key::Symbol)
-    key === :default && invalidate_snapshot!(c)
+    key ∈ (:default, :default_from) && invalidate_snapshot!(c)
     md_dict = symmetadata(c)
     for (sym, sym_md) in md_dict
         delete!(sym_md, key)

@@ -455,6 +455,21 @@ end
     strip_defaults!(em_snap)
     @test !isinit(em_snap)
 
+    # default_from acts like an init formula
+    em_df = copy(em)
+    snapshot!(em_df; default_overrides, guess_overrides)
+    set_default_from!(em_df, :K, (:src, :K))
+    @test !isinit(em_df)
+    snapshot!(em_df; default_overrides, guess_overrides)
+    set_default_from!(em_df, :K, (:src, :K)) # same source, same problem
+    @test isinit(em_df)
+    delete_default_from!(em_df, :K)
+    @test !isinit(em_df)
+    set_default_from!(em_df, :K, (:src, :K))
+    snapshot!(em_df; default_overrides, guess_overrides)
+    strip_default_from!(em_df)
+    @test !isinit(em_df)
+
     # mixing the styles warns in both directions
     em_mix = copy(em)
     snapshot!(em_mix; default_overrides, guess_overrides)

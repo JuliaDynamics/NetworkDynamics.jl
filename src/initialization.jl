@@ -852,9 +852,9 @@ as `init`. A later init without arguments solves the same problem again.
 With `writeback=:snapshot` the override arguments only hold for this call. Defaults, guesses and bounds
 of the component stay as they are, and the complete result is stored as `init`, also for
 symbols which have a default. In such a component, `:init` metadata wins over `:default` metadata.
-The snapshot belongs to the problem it was solved for: changing a default, an init formula or
-an init constraint of the component afterwards removes its `init` values, and the component
-counts as not initialized again.
+The snapshot belongs to the problem it was solved for: changing a default, a `default_from`,
+an init formula or an init constraint of the component afterwards removes its `init` values,
+and the component counts as not initialized again.
 """
 function initialize_component!(cf;
                               defaults=nothing,

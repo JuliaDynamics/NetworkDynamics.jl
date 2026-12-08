@@ -130,7 +130,7 @@ With `writeback=:snapshot` the arguments only hold for that one call:
 ```julia
 initialize_component!(vf; default_overrides=Dict(:x => 4), writeback=:snapshot)
 ```
-Defaults, guesses and bounds of the component stay as they were, and the full initialization result is stored for each variable as separate `:init` metadata. While present, `:init` metadata takes precedence over `:default` metadata, so `NWState(nw)` after initialization will give you the full initialized state. Every write to `:default`, `:init_formula` and the like wipes the snapshot, and the component needs to be reinitialized. The overrides are **not** stored in the metadata, so to get the same init result again you need to initialize with the same overrides again.
+Defaults, guesses and bounds of the component stay as they were, and the full initialization result is stored for each variable as separate `:init` metadata. While present, `:init` metadata takes precedence over `:default` metadata, so `NWState(nw)` after initialization will give you the full initialized state. Every write to `:default`, `:default_from`, `:init_formula` and the like wipes the snapshot, and the component needs to be reinitialized. The snapshot is tracked per component: if a component copies a value from a neighbor via `default_from`, changing the neighbor's default does not wipe the snapshot of the copying component, so reinitialize the whole network in that case. The overrides are **not** stored in the metadata, so to get the same init result again you need to initialize with the same overrides again.
 
 ### Example
 Let's consider the following example of a Swing-equation generator model.
