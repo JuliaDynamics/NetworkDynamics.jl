@@ -219,13 +219,14 @@ end
 """
     delete_writeback_style!(c::ComponentModel)
 
-Removes the writeback style of `c` together with its init snapshot. The component is undeclared
-afterwards, so the next mutating init without `writeback` keyword is traditional again.
+Removes the writeback style of `c` together with the init results it stored (the snapshot as
+well as the per-symbol `init` values).
 """
 function delete_writeback_style!(c::ComponentModel)
     invalidate_snapshot!(c)
     delete!(metadata(c), :writeback)
-    c
+    # only now, strip_inits! refuses a snapshot style component
+    strip_inits!(c)
 end
 
 """
@@ -1361,9 +1362,8 @@ function dump_state(io, sol, t, idx; sigdigits=3)
     guesses = [has_guess(cf, sym) ? get_guess(cf, sym) : nothing for sym in allsym]
     inits = [has_init(cf, sym) ? get_init(cf, sym) : nothing for sym in allsym]
     defaults = [has_default(cf, sym) ? get_default(cf, sym) : nothing for sym in allsym]
-    snapshot = something(init_snapshot(cf), Dict{Symbol,Float64}())
     # a symbol in the init snapshot shows the snapshot value, in the color of its kind
-    snapvals = [get(snapshot, sym, nothing) for sym in allsym]
+    snapvals = [_snapshot_value(cf, sym) for sym in allsym]
 
     t_str = str_significant(t; sigdigits)
     t0_str = str_significant(sol.t[begin]; sigdigits)

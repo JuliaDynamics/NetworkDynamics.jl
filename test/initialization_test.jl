@@ -572,6 +572,10 @@ end
     @test_logs initialize_component!(em_copy; writeback=:traditional, default_overrides,
         guess_overrides, verbose=false)
     @test writeback_style(em_copy) == :traditional
+    # which also drops the init values of a traditional init
+    @test !isempty(get_inits_dict(em_copy))
+    delete_writeback_style!(em_copy)
+    @test isempty(get_inits_dict(em_copy))
 end
 
 @testset "snapshot writeback without MTK" begin
