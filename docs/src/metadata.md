@@ -30,7 +30,7 @@ Special cases for symbol metadata are:
 - `default`: Stores default values for states/parameters. In initialization, those are considered fixed.
 - `guess`: Stores a guess for a state/parameter which needs to be solved during initialization ("free" variables).
 - `bounds`: Stores bounds for variables/parameters
-- `init`: Stores the solution of the "free" variables, this is rarely set manually but instead when calling [`initialize_component!`](@ref).
+- `init`: Stores the solution of the "free" variables, this is rarely set manually but instead when calling [`initialize_component!`](@ref). With `writeback=:snapshot` it holds the complete initialized state, see [What the mutating version stores](@ref).
 - `default_from`: Declares that a *parameter* takes its default value from a neighboring component, as a `(scope, srcsym)` tuple such as `(:src, :busbar₊S_b)`. Resolved once the network exists, see [Sharing Parameter Values Between Components](@ref parameter-sharing).
 
 For those, there are special functions `has_*`, `get_*`, `set_*!`, `delete_*!` and `strip_*!`. The `strip_*!` functions remove all metadata of a specific type from all symbols in a component. See [Per-Symbol Metadata API](@ref).

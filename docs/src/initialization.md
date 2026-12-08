@@ -121,6 +121,17 @@ initialize_component!(vf; verbose=true) # set `init` metadata for free symbols
 
 The same pattern applies at the network level with [`initialize_componentwise`](@ref) and [`initialize_componentwise!`](@ref).
 
+#### What the mutating version stores
+
+By default (`writeback=:traditional`) the mutating version first writes its arguments into the component: an entry of `default_overrides` becomes a new `default`, and the same holds for guesses and bounds. Then it solves and stores the free symbols as `init`. The overrides stay part of the model afterwards.
+In theory, that means a call to `initialize_component!` **without** overrides after the first call will reproduce the same init result, because the "additional defaults" update the actual model defaults. In practice, this leads to lots of problems, which is why newer ND versions introduced a new `writeback` scheme. It will become the default in the next breaking release.
+
+With `writeback=:snapshot` the arguments only hold for that one call:
+```julia
+initialize_component!(vf; default_overrides=Dict(:x => 4), writeback=:snapshot)
+```
+Defaults, guesses and bounds of the component stay as they were, and the full initialization result is stored for each variable as separate `:init` metadata. While present, `:init` metadata takes precedence over `:default` metadata, so `NWState(nw)` after initialization will give you the full initialized state. Every write to `:default`, `:init_formula` and the like wipes the snapshot, and the component needs to be reinitialized. The overrides are **not** stored in the metadata, so to get the same init result again you need to initialize with the same overrides again.
+
 ### Example
 Let's consider the following example of a Swing-equation generator model.
 ```@example compinit
@@ -197,7 +208,7 @@ dump_initial_state(vf)
 
 ### Advanced Component Initialization: Formulas and Constraints
 
-NetworkDynamics provides three complementary mechanisms for customizing component initialization beyond the basic defaults and guesses: **initialization formulas** ,**initialization constraints** and **guess formulas**. These operate at different stages of the initialization pipeline and serve distinct purposes:
+NetworkDynamics provides three complementary mechanisms for customizing component initialization beyond the basic defaults and guesses: **initialization formulas**, **initialization constraints** and **guess formulas**. These operate at different stages of the initialization pipeline and serve distinct purposes:
 - init formulas **reduce the number of free variables** (by setting additional defaults),
 - init constraints **increase the number of equations** for the init problem and
 - guess formulas **refine starting values** for the initialization rootfinding problem.

@@ -1,5 +1,19 @@
 # NetworkDynamics Release Notes
 
+## v1.5.1 Changelog
+
+- New keyword `writeback` for `initialize_component!` and `initialize_componentwise!`. With
+  `writeback=:snapshot` the mutating init no longer changes the defaults, guesses and bounds of
+  a component. Overrides only hold for that call, and the complete result is stored as `init`,
+  also for symbols which have a default. `NWState(nw)` still returns the initialized state,
+  the same call gives the same result again, and a failed init leaves the metadata unchanged.
+  A component initialized this way reads `init` ahead of `default`. Changing a default, an
+  init formula or an init constraint afterwards removes its `init` values. The default stays
+  `writeback=:traditional` for now, `:snapshot` is planned as the default of the next breaking
+  release ([#460]).
+
+[#460]: https://github.com/JuliaDynamics/NetworkDynamics.jl/pull/460
+
 ## v1.5.0 Changelog
 
 - **Simplification respects `irreducible` and piecewise coefficients.** A variable marked

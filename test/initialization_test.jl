@@ -376,6 +376,92 @@ end
     @test get_guess(em_mut, :₋P) == 0.0
     @test get_default(em_mut, :srcθ) == 0.0
     @test get_default(em_mut, :dstθ) == 0.1
+    @test NetworkDynamics.init_writeback(em_mut) == :traditional
+    @test NetworkDynamics.init_writeback(em) === nothing
+
+end
+
+@testset "snapshot writeback" begin
+    em = Lib.line_mtk()
+    default_overrides = Dict(:srcθ=>0.2, :dstθ=>0.1, :K=>2.0)
+    guess_overrides = Dict(:P=>0.0, :₋P=>0.0)
+    bound_overrides = Dict(:P=>(-5.0, 5.0))
+    snapshot!(c; kw...) = initialize_component!(c; writeback=:snapshot, verbose=false, kw...)
+
+    # the arguments hold for this run only, the result is complete
+    s_ref = initialize_component(em; default_overrides, guess_overrides, verbose=false)
+    em_snap = copy(em)
+    snapshot!(em_snap; default_overrides, guess_overrides, bound_overrides)
+    @test get_defaults_dict(em_snap) == get_defaults_dict(em)
+    @test isempty(get_guesses_dict(em_snap))
+    @test isempty(get_bounds_dict(em_snap))
+    @test NetworkDynamics.init_writeback(em_snap) == :snapshot
+    @test get_inits_dict(em_snap) == s_ref
+    @test get_default(em_snap, :K) == 1.63
+    @test get_initial_state(em_snap, :K) == 2.0
+    @test NetworkDynamics.get_default_or_init(em_snap, :K) == 2.0
+
+    # the same call gives the same result again
+    inits = get_inits_dict(em_snap)
+    snapshot!(em_snap; default_overrides, guess_overrides, bound_overrides)
+    @test get_inits_dict(em_snap) == inits
+
+    # a default freed for the run stays the default of the model
+    em_free = copy(em)
+    snapshot!(em_free; default_overrides=Dict(:srcθ=>0.2, :dstθ=>0.1, :K=>nothing, :P=>0.1),
+        guess_overrides=Dict(:K=>1.0, :₋P=>0.0))
+    @test get_default(em_free, :K) == 1.63
+    @test get_initial_state(em_free, :K) ≈ 0.1/sin(0.1)
+
+    # a failed init changes nothing
+    em_fail = copy(em)
+    @test_throws NetworkDynamics.ComponentInitError snapshot!(em_fail; default_overrides)
+    @test em_fail.symmetadata == em.symmetadata
+    @test NetworkDynamics.init_writeback(em_fail) === nothing
+
+    # the snapshot goes when the init problem changes, the marker stays
+    isinit(c) = !isempty(get_inits_dict(c))
+    set_default!(em_snap, :K, 2.0) # the snapshot value
+    set_guess!(em_snap, :P, 0.1)
+    set_bounds!(em_snap, :P, (-1.0, 1.0))
+    @test isinit(em_snap)
+    set_default!(em_snap, :K, 3.0)
+    @test !isinit(em_snap)
+    @test NetworkDynamics.init_writeback(em_snap) == :snapshot
+    @test get_initial_state(em_snap, :K) == 3.0
+
+    snapshot!(em_snap; default_overrides, guess_overrides)
+    delete_default!(em_snap, :limit)
+    @test !isinit(em_snap)
+    snapshot!(em_snap; default_overrides, guess_overrides)
+    add_initformula!(em_snap, @initformula :limit = 2 * :K)
+    @test !isinit(em_snap)
+    snapshot!(em_snap; default_overrides, guess_overrides)
+    @test get_initial_state(em_snap, :limit) == 4.0
+    set_initconstraint!(em_snap, @initconstraint :P - 0.1)
+    @test !isinit(em_snap)
+    set_initconstraint!(em_snap, @initconstraint :P - 2*sin(0.1)) # holds for the overrides
+    snapshot!(em_snap; default_overrides, guess_overrides)
+    delete_initconstraints!(em_snap)
+    @test !isinit(em_snap)
+    snapshot!(em_snap; default_overrides, guess_overrides)
+    delete_initformulas!(em_snap)
+    @test !isinit(em_snap)
+    set_default!(em_snap, :limit, 1.0)
+    snapshot!(em_snap; default_overrides, guess_overrides)
+    delete_init!(em_snap, :P)
+    @test !isinit(em_snap)
+    snapshot!(em_snap; default_overrides, guess_overrides)
+    strip_defaults!(em_snap)
+    @test !isinit(em_snap)
+
+    # mixing the styles warns in both directions
+    em_mix = copy(em)
+    snapshot!(em_mix; default_overrides, guess_overrides)
+    @test_logs (:warn, r"writeback=:snapshot before") initialize_component!(em_mix;
+        default_overrides, guess_overrides, verbose=false)
+    @test_logs (:warn, r"writeback=:traditional before") snapshot!(em_mix)
+    @test_throws ArgumentError initialize_component!(em_mix; writeback=:foo, verbose=false)
 end
 
 @testset "Initialization constraint construction" begin
@@ -657,6 +743,32 @@ end
     end
     @test s_meta[VIndex(1, :swing₊V)] ≈ s_meta[VIndex(1, :u_mag)]
     @test s_meta[VIndex(1, :load₊Pset)] ≈ -1.0
+
+    @testset "snapshot writeback" begin
+        v1t = Lib.dqbus_swing_and_load()
+        set_initconstraint!(v1t, get_initconstraints(v1))
+        vs = [v1t, Lib.dqbus_swing(), Lib.dqbus_pq(), Lib.dqbus_pq(), Lib.dqbus_pq()]
+        nwt = Network(g, vs, e; dealias=true)
+        comps = [nwt.im.vertexm; nwt.im.edgem]
+        authored = [(get_defaults_dict(c), get_guesses_dict(c), get_bounds_dict(c)) for c in comps]
+
+        s_snap = initialize_componentwise!(nwt; default_overrides, writeback=:snapshot)
+        @test authored == [(get_defaults_dict(c), get_guesses_dict(c), get_bounds_dict(c)) for c in comps]
+        @test all(c -> NetworkDynamics.init_writeback(c) == :snapshot, comps)
+        @test uflat(s_snap) ≈ uflat(s_mut) atol=1e-8
+        @test pflat(s_snap) ≈ pflat(s_mut) atol=1e-8
+        @test uflat(NWState(nwt)) == uflat(s_snap)
+        @test pflat(NWState(nwt)) == pflat(s_snap)
+        # the removed default is back for the next init
+        @test all(has_default(nwt, i) for i in eidxs(nwt, 1:5, :active))
+
+        # a changed default takes that component out of the snapshot
+        set_default!(nwt, VIndex(2, :D), 0.5)
+        s_stale = NWState(nwt)
+        @test s_stale[VIndex(2, :D)] == 0.5
+        @test isnan(s_stale[VIndex(2, :ω)])
+        @test s_stale.v[1, :] == s_snap.v[1, :]
+    end
 
     @testset "test passing of subalg and subsolve_kwargs" begin
         @test_throws SciMLBase.NonSolverError initialize_componentwise(nw; subalg=:foo)

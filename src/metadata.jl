@@ -109,6 +109,12 @@ function set_metadata!(c::ComponentModel, sym::Symbol, key::Symbol, value)
     _assert_symbol_exists(c, sym)
     sym = _maybe_canonicalize_sym(c, sym, key)
     d = get!(symmetadata(c), sym, Dict{Symbol,Any}())
+
+    # new default which contracits its init changes probelem -> invalidate
+    if key === :default && !(haskey(d, :init) && isequal(d[:init], value))
+        invalidate_snapshot!(c)
+    end
+
     d[key] = value
 end
 function set_metadata!(c::ComponentModel, pattern::Union{String,Regex}, key::Symbol, value)
@@ -143,6 +149,8 @@ function delete_metadata!(c::ComponentModel, sym::Symbol, key::Symbol)
     sym = _maybe_canonicalize_sym(c, sym, key)
     md = symmetadata(c)
     if haskey(md, sym) && haskey(md[sym], key)
+        # removed default changes init problem, remove init makes state incomple
+        key ∈ (:default, :init) && invalidate_snapshot!(c)
         delete!(md[sym], key)
         if isempty(md[sym])
             delete!(md, sym)
@@ -162,11 +170,30 @@ function _maybe_canonicalize_sym(c::ComponentModel, sym::Symbol, key::Symbol)
 end
 
 """
+    init_writeback(c::ComponentModel)
+
+How the last [`initialize_component!`](@ref) stored its result in `c`: `:traditional`,
+`:snapshot`, or `nothing` if there was none.
+
+After a `:snapshot` writeback the `init` metadata holds the complete initialized state and is
+read ahead of the defaults. A snapshot only describes the init problem it was solved for, so
+changing a default, an init formula or an init constraint of the component removes all its
+`init` values again. The marker itself stays.
+"""
+init_writeback(c::ComponentModel) = get(metadata(c), :writeback, nothing)
+
+function invalidate_snapshot!(c::ComponentModel)
+    init_writeback(c) === :snapshot && strip_metadata!(c, :init)
+    c
+end
+
+"""
     strip_metadata!(c::ComponentModel, key::Symbol)
 
 Remove all metadata of type `key` from the component.
 """
 function strip_metadata!(c::ComponentModel, key::Symbol)
+    key === :default && invalidate_snapshot!(c)
     md_dict = symmetadata(c)
     for (sym, sym_md) in md_dict
         delete!(sym_md, key)
@@ -295,8 +322,18 @@ has_default_or_init(c::Comp_or_NW, sym) = has_default(c, sym) || has_init(c, sym
 
 Returns if a `default` value if available, otherwise returns `init` value for symbol `sym` in a component model,
 or for a symbol referenced by `sni` in a network.
+
+In a component initialized with `writeback=:snapshot` the `init` value comes first,
+see [`initialize_component!`](@ref).
 """
-get_default_or_init(c::Comp_or_NW, sym) = has_default(c, sym) ? get_default(c, sym) : get_init(c, sym)
+function get_default_or_init(c::ComponentModel, sym)
+    if init_writeback(c) === :snapshot
+        has_init(c, sym) ? get_init(c, sym) : get_default(c, sym)
+    else # :traditional or not set, default wins over init
+        has_default(c, sym) ? get_default(c, sym) : get_init(c, sym)
+    end
+end
+get_default_or_init(nw::Network, sni) = get_default_or_init(getcomp(nw, sni), sni.subidx)
 
 #### default or guess
 """
@@ -408,16 +445,19 @@ get_bounds_dict(c::ComponentModel) = _get_metadata_dict(c, :bounds, Tuple{Float6
 
 Returns a dictionary mapping symbols to their default values or initialization values (if no default exists).
 Only includes symbols that have either default or init values set.
+In a component initialized with `writeback=:snapshot` the `init` values come first.
 
 See also: [`get_defaults_dict`](@ref), [`get_guesses_dict`](@ref), [`get_inits_dict`](@ref)
 """
 function get_defaults_or_inits_dict(c::ComponentModel)
+    # in a snapshot init wins over default, otherwise (:traditional or not set) default wins over init
+    primary, fallback = init_writeback(c) === :snapshot ? (:init, :default) : (:default, :init)
     dict = Dict{Symbol, Float64}()
     for (sym, smd) in c.symmetadata
-        if haskey(smd, :default)
-            dict[sym] = smd[:default]
-        elseif haskey(smd, :init)
-            dict[sym] = smd[:init]
+        if haskey(smd, primary)
+            dict[sym] = smd[primary]
+        elseif haskey(smd, fallback)
+            dict[sym] = smd[fallback]
         end
     end
     dict
@@ -488,7 +528,10 @@ get_metadata(nw::Network, idx::ECIndex, key::Symbol) = get_metadata(getcomp(nw, 
 
 Sets the metadata `key` for the component to `value`.
 """
-set_metadata!(c::ComponentModel, key::Symbol, val) = setindex!(metadata(c), val, key)
+function set_metadata!(c::ComponentModel, key::Symbol, val)
+    key ∈ (:initformula, :initconstraint) && invalidate_snapshot!(c)
+    setindex!(metadata(c), val, key)
+end
 set_metadata!(nw::Network, idx::VCIndex, key::Symbol, val) = set_metadata!(getcomp(nw, idx), key, val)
 set_metadata!(nw::Network, idx::ECIndex, key::Symbol, val) = set_metadata!(getcomp(nw, idx), key, val)
 
@@ -503,6 +546,7 @@ Returns `true` if the metadata existed and was removed, `false` otherwise.
 function delete_metadata!(c::ComponentModel, key::Symbol)
     md = metadata(c)
     if haskey(md, key)
+        key ∈ (:initformula, :initconstraint) && invalidate_snapshot!(c)
         delete!(md, key)
         return true
     end
@@ -1092,6 +1136,7 @@ function dump_initial_state(io, cf::ComponentModel,
     end
 end
 function _append_states!(lns, cf, syms, dicts; sigdigits)
+    snapshot = init_writeback(cf) === :snapshot ? dicts.inits : Dict{Symbol,Float64}()
     fidx = length(lns)+1
     for sym in syms
         str = "  &"
@@ -1102,7 +1147,8 @@ function _append_states!(lns, cf, syms, dicts; sigdigits)
         end
         str *= " &&= "
         if haskey(dicts.defaults, sym)
-            val = dicts.defaults[sym]
+            # in a snapshot the init is the value this symbol was fixed to
+            val = get(snapshot, sym, dicts.defaults[sym])
             val_str = str_significant(val; sigdigits, phantom_minus=true)
             str *= styled"{blue:$(val_str)}"
         elseif haskey(dicts.inits, sym)
@@ -1134,7 +1180,12 @@ end
 function _append_observed!(lns, cf, dicts; sigdigits)
     fidx = length(lns)+1
     syms = obssym(cf)
-    obs = _get_component_observed(cf, merge(dicts.inits, dicts.defaults))
+    state = if init_writeback(cf) === :snapshot
+        merge(dicts.defaults, dicts.inits)
+    else
+        merge(dicts.inits, dicts.defaults)
+    end
+    obs = _get_component_observed(cf, state)
     perm = sortperm(syms)
     for (sym, val) in zip(syms[perm], obs[perm])
         isnan(val) && continue
@@ -1216,12 +1267,14 @@ function dump_state(io, sol, t, idx; sigdigits=3)
         print(buf, " && ")
 
         if !isnothing(d)
-            print(buf, str_significant(d; sigdigits, phantom_minus=true))
+            # in a snapshot the init is the value this symbol was fixed to
+            fixed = init_writeback(cf) === :snapshot && !isnothing(i) ? i : d
+            print(buf, str_significant(fixed; sigdigits, phantom_minus=true))
         elseif !isnothing(i)
             ival = str_significant(i; sigdigits, phantom_minus=true)
             print(buf, styled"{blue: $ival}")
             if !isnothing(g)
-                gval = str_significant(i; sigdigits, phantom_minus=true)
+                gval = str_significant(g; sigdigits, phantom_minus=true)
                 print(buf, " (from $gval)")
             end
         end
