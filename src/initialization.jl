@@ -997,10 +997,6 @@ function _sync_metadata!(cf, provided, get_orig_fn, set_fn!, remove_fn!, type_na
 end
 
 
-function isinitialized(cf::ComponentModel)
-    all(has_default_or_init(cf, s) || is_unused(cf, s) for s in vcat(sym(cf), psym(cf)))
-end
-
 """
     init_residual(cf::ComponentModel, [state=get_defaults_or_inits_dict(cf)];
                   t=NaN, verbose=false, initconstraint=nothing)

@@ -37,26 +37,11 @@ Base.eltype(p::NWParameter) = eltype(p.pflat)
 Base.length(s::NWParameter) = length(s.pflat)
 
 """
-    NWParameter(nw::Network;
-                ptype=Vector{Float64}, pfill=filltype(ptype), default=true)
+    NWParameter(nw::Network; kwargs...)
 
-Creates "empty" `NWParameter` object for the Network `nw` with flat type `ptype`.
-The array will be prefilled with `pfill` (defaults to NaN).
-
-If `default=true` the default parameter values attached to the network components will be loaded.
+Returns the parameters of `NWState(nw; kwargs...)`, with the same keywords, see [`NWState`](@ref).
 """
-function NWParameter(nw::Network; ptype=Vector{Float64}, pfill=filltype(ptype), default=true)
-    pflat = _init_flat(ptype, pdim(nw), pfill)
-    p = NWParameter(nw, pflat)
-    default || return p
-    defaults = SII.default_values(nw)
-    for (i, sym) in enumerate(SII.parameter_symbols(nw))
-        if haskey(defaults, sym)
-            pflat[i] = defaults[sym]
-        end
-    end
-    return p
-end
+NWParameter(nw::Network; kwargs...) = NWState(nw; kwargs...).p
 
 """
     NWParameter(p::NWParameter; ptype=typeof(p.pflat))
@@ -179,7 +164,7 @@ function NWState(nw::Network;
                  default=true, guess=false, apply_formulas=true,
                  verbose=false)
     uflat = _init_flat(utype, dim(nw), ufill)
-    p = NWParameter(nw; ptype, pfill, default=false)
+    p = NWParameter(nw, _init_flat(ptype, pdim(nw), pfill))
     s = NWState(nw, uflat, p, nothing)
     default || return s
 

@@ -1177,16 +1177,23 @@ get_initial_state(nw::Network, sni; kw...) = get_initial_state(getcomp(nw, sni),
 
 function _get_component_observed(cf, state=get_defaults_or_inits_dict(cf); t=NaN)
     obs = Vector{Float64}(undef, length(obssym(cf)))
-    isempty(obs) && return obs # a component without observables has no obsf
-    u = get.(Ref(state), sym(cf), NaN)
-    ins = if cf isa EdgeModel
-        (get.(Ref(state), insym(cf).src, NaN),
-         get.(Ref(state), insym(cf).dst, NaN))
+    if isempty(obs)
+        # no observables, no obsf to call
+    elseif !hasinsym(cf)
+        # without names for the inputs there are no values to call the obsf with
+        fill!(obs, NaN)
     else
-        (get.(Ref(state), insym(cf), NaN), )
+        u = get.(Ref(state), sym(cf), NaN)
+        p = get.(Ref(state), psym(cf), NaN)
+        if cf isa EdgeModel
+            src = get.(Ref(state), insym(cf).src, NaN)
+            dst = get.(Ref(state), insym(cf).dst, NaN)
+            obsf(cf)(obs, u, src, dst, p, t)
+        else
+            ins = get.(Ref(state), insym(cf), NaN)
+            obsf(cf)(obs, u, ins, p, t)
+        end
     end
-    p = get.(Ref(state), psym(cf), NaN)
-    obsf(cf)(obs, u, ins..., p, t)
     obs
 end
 
@@ -1225,7 +1232,8 @@ function dump_initial_state(io, cf::ComponentModel,
     lns = AnnotatedString[]
     symidx  = _append_states!(lns, cf, sort(sym(cf)), dicts; sigdigits)
     psymidx = _append_states!(lns, cf, sort(psym(cf)), dicts; sigdigits)
-    insymidx = _append_states!(lns, cf, sort(insym_flat(cf)), dicts; sigdigits)
+    _insym = hasinsym(cf) ? sort(insym_flat(cf)) : Symbol[]
+    insymidx = _append_states!(lns, cf, _insym, dicts; sigdigits)
     outsymidx = _append_states!(lns, cf, sort(outsym_flat(cf)), dicts; sigdigits)
 
     obsidx = _append_observed!(lns, cf, dicts; sigdigits)
@@ -1346,7 +1354,7 @@ function dump_state(io, sol, t, idx; sigdigits=3)
     cf = extract_nw(sol)[idx]
     _sym = sort(sym(cf))
     _outsym = sort(outsym_flat(cf))
-    _insym = sort(insym_flat(cf))
+    _insym = hasinsym(cf) ? sort(insym_flat(cf)) : Symbol[]
     _psym = sort(psym(cf))
     _obssym = sort(obssym(cf))
 
@@ -1463,10 +1471,13 @@ function describe_edges end
     free_p(cf::ComponentModel)
     free_p(nw::Network)
 
-Returns the "free" parameters (parameters without default values) for the given system.
+Returns the "free" parameters of the given system.
 
-# Returns
-- Vector of parameter symbols that do not have default values set
+On a component these are the parameters the initialization solves for, i.e. those without a
+default. This does not depend on whether the component is initialized.
+
+On a network this is a check for parameters still without a value in `NWState(nw)`, i.e. what
+the componentwise init missed. After [`initialize_componentwise!`](@ref) it should be empty.
 
 See also: [`free_u`](@ref), [`has_default`](@ref), [`set_default!`](@ref)
 """
@@ -1474,23 +1485,28 @@ function free_p(cf::NetworkDynamics.ComponentModel)
     return filter(p -> !NetworkDynamics.has_default(cf, p), NetworkDynamics.psym(cf))
 end
 function free_p(nw::Network)
-    setdiff(NetworkDynamics.SII.parameter_symbols(nw), keys(NetworkDynamics.SII.default_values(nw)))
+    vals = pflat(NWState(nw))
+    [s for (s, v) in zip(SII.parameter_symbols(nw), vals) if isnan(v)]
 end
 
 """
-    free_u(nw::Network)
     free_u(cf::ComponentModel)
+    free_u(nw::Network)
 
-Returns the "free" variables/states (variables without default values) for the given system.
+Returns the "free" variables/states of the given system.
 
-# Returns
-- Vector of variable/state symbols that do not have default values set
+On a component these are the states the initialization solves for, i.e. those without a
+default. This does not depend on whether the component is initialized.
+
+On a network this is a check for states still without a value in `NWState(nw)`, i.e. what the
+componentwise init missed. After [`initialize_componentwise!`](@ref) it should be empty.
 
 See also: [`free_p`](@ref), [`has_default`](@ref), [`set_default!`](@ref)
 """
-function free_u(nw::Network)
-    setdiff(NetworkDynamics.SII.variable_symbols(nw), keys(NetworkDynamics.SII.default_values(nw)))
-end
 function free_u(cf::NetworkDynamics.ComponentModel)
     return filter(u -> !NetworkDynamics.has_default(cf, u), NetworkDynamics.sym(cf))
+end
+function free_u(nw::Network)
+    vals = uflat(NWState(nw))
+    [s for (s, v) in zip(SII.variable_symbols(nw), vals) if isnan(v)]
 end

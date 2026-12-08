@@ -46,7 +46,7 @@ common task. We provide several helper methods to do so. Please check out their 
 - [`dump_state`](@ref)
 - [`dump_initial_state`](@ref)
 - [`get_initial_state`](@ref)
-- [`free_u`](@ref) - find variables without default values
-- [`free_p`](@ref) - find parameters without default values
+- [`free_u`](@ref) - find variables without a value (in a network) or without a default (in a component)
+- [`free_p`](@ref) - find parameters without a value (in a network) or without a default (in a component)
 - [`describe_vertices`](@ref) (needs `DataFrames.jl` loaded)
 - [`describe_edges`](@ref) (needs `DataFrames.jl` loaded)
