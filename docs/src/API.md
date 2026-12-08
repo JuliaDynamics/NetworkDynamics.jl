@@ -156,6 +156,10 @@ get_init
 set_init!
 delete_init!
 strip_inits!
+NetworkDynamics.delete_init_snapshot!
+NetworkDynamics.writeback_style
+NetworkDynamics.set_writeback_style!
+NetworkDynamics.delete_writeback_style!
 has_bounds
 get_bounds
 set_bounds!

@@ -812,7 +812,7 @@ end
                           additional_initformula=nothing,
                           additional_guessformula=nothing,
                           additional_initconstraint=nothing,
-                          writeback=:traditional,
+                          writeback=nothing,
                           verbose=true,
                           t=NaN,
                           kwargs...)
@@ -834,27 +834,25 @@ symbolic metadata and writes the initialized values back in to the metadata.
 - `additional_guessformula`: Additional guess formulas to apply beyond those in component metadata.
   GuessFormulas compute improved initial guesses for free variables, improving solver convergence.
 - `additional_initconstraint`: Additional initialization constraints to apply beyond those in component metadata
-- `writeback=:traditional`: What is stored in the metadata, see below. `:snapshot` will
-  become the default in the next breaking release.
+- `writeback=nothing`: How the result is stored, `:traditional` (default for a component
+  which was never initialized) or `:snapshot`, see below.
 - `verbose`: Whether to print information during initialization
 - `t`: Time at which to solve for steady state. Only relevant for components with explicit time dependency.
 - All other `kwargs` are passed to [`initialize_component`](@ref), see its docstring for details!
 
 ## Writeback
-Both styles solve the same problem and both make `NWState(nw)` return the initialized state
-afterwards. They differ in what the call leaves in the metadata.
+Both styles solve the same problem and make `NWState(nw)` return the initialized state. They
+differ in what is stored in the component.
 
-With `writeback=:traditional` the arguments become part of the component before the solve:
-`defaults`, `guesses` and `bounds` replace the metadata of that kind, and the overrides are
-written as new defaults, guesses and bounds. The solved values of the free symbols are stored
-as `init`. A later init without arguments solves the same problem again.
+- `:traditional`: the arguments are written into the component as new defaults, guesses and
+  bounds. The solved free symbols are stored as `init`.
+- `:snapshot`: the component's metadata stays untouched and the complete result is stored as
+  a snapshot. Changing the init problem afterwards (a default, a formula, a constraint) drops
+  it.
 
-With `writeback=:snapshot` the override arguments only hold for this call. Defaults, guesses and bounds
-of the component stay as they are, and the complete result is stored as `init`, also for
-symbols which have a default. In such a component, `:init` metadata wins over `:default` metadata.
-The snapshot belongs to the problem it was solved for: changing a default, a `default_from`,
-an init formula or an init constraint of the component afterwards removes its `init` values,
-and the component counts as not initialized again.
+A component keeps the style of its first init, later calls without the keyword use it again.
+`:snapshot` will become the only style in the next breaking release. Details in the
+[initialization docs](@ref "What the mutating version stores").
 """
 function initialize_component!(cf;
                               defaults=nothing,
@@ -866,22 +864,31 @@ function initialize_component!(cf;
                               additional_initformula=nothing,
                               additional_guessformula=nothing,
                               additional_initconstraint=nothing,
-                              writeback=:traditional,
+                              writeback=nothing,
                               verbose=true,
                               t=NaN,
                               io=stdout,
                               kwargs...)
-    if writeback ∉ (:traditional, :snapshot)
+    if writeback ∉ (nothing, :traditional, :snapshot)
         throw(ArgumentError("writeback has to be :traditional or :snapshot, got $(repr(writeback))."))
     end
-    previous = init_writeback(cf)
-    if !isnothing(previous) && previous != writeback
-        @warn "Component $(cf.name) was initialized with writeback=$(repr(previous)) before and \
-               is now initialized with writeback=$(repr(writeback)). The defaults written by a \
-               traditional init stay in the metadata and are read like the defaults of the model."
+    # an explicit keyword wins over the style of the component, which wins over :traditional
+    previous = writeback_style(cf)
+    style = something(writeback, previous, :traditional)
+    if !isnothing(previous) && previous != style
+        note = ""
+        if previous === :traditional
+            note = " Defaults written by a traditional init stay in the metadata and are read \
+                    like the defaults of the model."
+        end
+        @warn "Component $(cf.name) has writeback style $(repr(previous)) and is now initialized \
+               with writeback=$(repr(style)), which switches its style.$note"
     end
+    # the style holds from here on, also if the solve fails; this clears the init values or the
+    # snapshot, whichever the style does not use
+    set_writeback_style!(cf, style)
 
-    if writeback === :traditional
+    if style === :traditional
         # the arguments go into the metadata, the solve then reads everything from there.
         # Metadata is stored on canonical symbols, so everything passed in is compared as such.
         am = get_aliasmap(cf)
@@ -927,11 +934,7 @@ function initialize_component!(cf;
         kwargs...
     )
 
-    # get rid of all previouls `:init` md
-    strip_inits!(cf)
-    set_metadata!(cf, :writeback, writeback)
-
-    if writeback === :traditional
+    if style === :traditional
         # Write back only formula outputs that *overrode* a pre-existing default. Init formulas
         # are strong and may overpower a default, and such an override must persist as a default.
         # Fresh formula outputs (no prior default) are deliberately NOT written here: they are
@@ -949,14 +952,13 @@ function initialize_component!(cf;
                 set_guess!(cf, sym, val)
             end
         end
+        strip_inits!(cf)
         for (sym, val) in init_state
             has_default(cf, sym) || set_init!(cf, sym, val)
         end
-    else # writeback === :snapshot
-        # the snapshot: every value, the model's defaults, guesses and bounds stay untouched
-        for (sym, val) in init_state
-            set_init!(cf, sym, val)
-        end
+    else # style === :snapshot
+        # the model's defaults, guesses and bounds stay untouched
+        set_metadata!(cf, :init_snapshot, Dict{Symbol,Float64}(init_state))
     end
 
     cf
@@ -1212,7 +1214,7 @@ initialize_docstring = raw"""
         additional_guessformula=nothing,
         additional_initconstraint=nothing,
         constrain_obs_defaults=false,
-        writeback=:traditional,
+        writeback=nothing,
         verbose=false,
         subverbose=false,
         warn=true,
@@ -1249,9 +1251,8 @@ state again, as it is stored in the metadata.
 - `additional_initconstraint`: Dictionary mapping component indices (VIndex/EIndex) to additional initialization constraints.
 - `constrain_obs_defaults`: Whether defaults on observables become init constraints,
   see [`initialize_component`](@ref).
-- `writeback`: Only for the mutating version, what it stores in the metadata. With `:traditional`
-  (default) the overrides are written as new defaults, guesses and bounds. With `:snapshot` they
-  only hold for this call and the complete result is stored as `init`, see [`initialize_component!`](@ref).
+- `writeback`: Only for the mutating version: how each component stores its result,
+  `:traditional` or `:snapshot`, see [`initialize_component!`](@ref).
 - `verbose`: Whether to print information about each component initialization
 - `subverbose`: Whether to print detailed information within component initialization. Can be Vector [VIndex(1), EIndex(3), ...] for selective output
 - `warn`: Whether to print warnings when a component initialization stalls or fails within tolerance
@@ -1301,7 +1302,7 @@ function _initialize_componentwise(
     additional_guessformula=nothing,
     additional_initconstraint=nothing,
     constrain_obs_defaults=false,
-    writeback=:traditional,
+    writeback=nothing,
     verbose=false,
     subverbose=false,
     warn=true,

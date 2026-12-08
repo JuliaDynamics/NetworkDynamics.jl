@@ -154,8 +154,8 @@ Creates "empty" `NWState` object for the Network `nw` with flat types
 respectively (defaults to NaN).
 
 If `default=true` the state & parameter values are filled in the following order.
-A component initialized with `writeback=:snapshot` (see [`initialize_component!`](@ref)) is
-filled from its `init` values alone, without the steps below.
+A component with an init snapshot (from `writeback=:snapshot`, see
+[`initialize_component!`](@ref)) is filled from the snapshot alone, without the steps below.
  1. `default` metadata values, falling back to `init` metadata values.
  2. If `apply_formulas=true`: [`InitFormula`](@ref)s whose inputs are all
     non-`NaN` are evaluated (in topological order). Formulas always overwrite
@@ -212,14 +212,9 @@ function _get_appropriate_dict(cidx, cm; guess, apply_formulas, verbose, additio
     # and what survives the filter at the end
     valid_keys = Set(vcat(sym(cm), psym(cm)))
 
-    # fast track: snapshot mode and inits exest -> return init dict as full state
-    if init_writeback(cm) === :snapshot
-        inits = get_inits_dict(cm)
-        if !isempty(inits)
-            # the snapshot is the complete state, nothing to derive
-            return filter!(p -> p.first ∈ valid_keys, inits)
-        end
-    end
+    # the init snapshot is the complete state, nothing to derive
+    snapshot = init_snapshot(cm)
+    isnothing(snapshot) || return filter(p -> p.first ∈ valid_keys, snapshot)
 
     defaults = canonicalize_valuedict(am, get_defaults_or_inits_dict(cm); what=:default, verbose)
     # fold the network-resolved `default_from` weak formulas (passed per component by the

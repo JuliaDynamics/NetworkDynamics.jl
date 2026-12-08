@@ -124,13 +124,15 @@ The same pattern applies at the network level with [`initialize_componentwise`](
 #### What the mutating version stores
 
 By default (`writeback=:traditional`) the mutating version first writes its arguments into the component: an entry of `default_overrides` becomes a new `default`, and the same holds for guesses and bounds. Then it solves and stores the free symbols as `init`. The overrides stay part of the model afterwards.
-In theory, that means a call to `initialize_component!` **without** overrides after the first call will reproduce the same init result, because the "additional defaults" update the actual model defaults. In practice, this leads to lots of problems, which is why newer ND versions introduced a new `writeback` scheme. It will become the default in the next breaking release.
+In theory, that means a call to `initialize_component!` **without** overrides after the first call will reproduce the same init result, because the "additional defaults" update the actual model defaults. In practice, this leads to lots of problems, which is why newer ND versions introduced a new `writeback` scheme. It will become the only one in the next breaking release.
 
 With `writeback=:snapshot` the arguments only hold for that one call:
 ```julia
 initialize_component!(vf; default_overrides=Dict(:x => 4), writeback=:snapshot)
 ```
-Defaults, guesses and bounds of the component stay as they were, and the full initialization result is stored for each variable as separate `:init` metadata. While present, `:init` metadata takes precedence over `:default` metadata, so `NWState(nw)` after initialization will give you the full initialized state. Every write to `:default`, `:default_from`, `:init_formula` and the like wipes the snapshot, and the component needs to be reinitialized. The snapshot is tracked per component: if a component copies a value from a neighbor via `default_from`, changing the neighbor's default does not wipe the snapshot of the copying component, so reinitialize the whole network in that case. The overrides are **not** stored in the metadata, so to get the same init result again you need to initialize with the same overrides again.
+Defaults, guesses and bounds of the component stay as they were. The full initialization result is stored as the *init snapshot* of the component, a single entry next to the model metadata. `NWState(nw)`, [`get_initial_state`](@ref) and [`dump_initial_state`](@ref) return the snapshot, so after initialization they give you the full initialized state. The snapshot belongs to the init problem it was solved for: setting a `:default` to a different value, or changing `:default_from`, init formulas or init constraints, wipes it, and the component needs to be reinitialized. [`NetworkDynamics.delete_init_snapshot!`](@ref) wipes it by hand. The overrides are **not** stored in the metadata, so to get the same init result again you need to initialize with the same overrides again.
+
+The style is sticky. Every call stores the style it uses in the component before it solves, so it holds even if the solve fails, and a later `initialize_component!` without `writeback` keyword uses it again.
 
 ### Example
 Let's consider the following example of a Swing-equation generator model.

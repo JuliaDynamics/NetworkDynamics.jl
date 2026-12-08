@@ -18,6 +18,8 @@ Special metadata:
 details.
 - `:initformula`: Similar to initconstraint, but is a straightforward explicit mapping to initialize some variables.
 - `:guessformula`: Similar to initformula, but computes initial guesses instead of defaults. Has special `has_/get_/set_/add_/delete_guessformula` accessors.
+- `:init_snapshot`: The complete result of a mutating initialization with `writeback=:snapshot`, see [What the mutating version stores](@ref). Not set by hand, removed with [`NetworkDynamics.delete_init_snapshot!`](@ref).
+- `:writeback`: The writeback style of the component, `:traditional` or `:snapshot`. Set by the first mutating initialization, or up front with [`NetworkDynamics.set_writeback_style!`](@ref). [`NetworkDynamics.delete_writeback_style!`](@ref) removes it again.
 
 
 ## Symbol Metadata
@@ -30,7 +32,7 @@ Special cases for symbol metadata are:
 - `default`: Stores default values for states/parameters. In initialization, those are considered fixed.
 - `guess`: Stores a guess for a state/parameter which needs to be solved during initialization ("free" variables).
 - `bounds`: Stores bounds for variables/parameters
-- `init`: Stores the solution of the "free" variables, this is rarely set manually but instead when calling [`initialize_component!`](@ref). With `writeback=:snapshot` it holds the complete initialized state, see [What the mutating version stores](@ref).
+- `init`: Stores the solution of the "free" variables, this is rarely set manually but instead when calling [`initialize_component!`](@ref). Not used by components with `writeback=:snapshot`, see `:init_snapshot` above.
 - `default_from`: Declares that a *parameter* takes its default value from a neighboring component, as a `(scope, srcsym)` tuple such as `(:src, :busbar₊S_b)`. Resolved once the network exists, see [Sharing Parameter Values Between Components](@ref parameter-sharing).
 
 For those, there are special functions `has_*`, `get_*`, `set_*!`, `delete_*!` and `strip_*!`. The `strip_*!` functions remove all metadata of a specific type from all symbols in a component. See [Per-Symbol Metadata API](@ref).
