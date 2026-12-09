@@ -561,9 +561,9 @@ Both transformations are stationary at zero, so a guess of exactly `0` would kee
 pinned to the bound. Such guesses are started a small distance inside the bound instead.
 """
 function initialize_component(cf;
-                             defaults=get_defaults_dict(cf),
-                             guesses=get_guesses_dict(cf),
-                             bounds=get_bounds_dict(cf),
+                             defaults=nothing,
+                             guesses=nothing,
+                             bounds=nothing,
                              default_overrides=nothing,
                              guess_overrides=nothing,
                              bound_overrides=nothing,
@@ -571,6 +571,7 @@ function initialize_component(cf;
                              additional_guessformula=nothing,
                              additional_initconstraint=nothing,
                              constrain_obs_defaults=false,
+                             writeback=nothing, # ignored, only for interface parity with the mutating version
                              verbose=true,
                              warn=true,
                              apply_bound_transformation=true,
@@ -585,6 +586,9 @@ function initialize_component(cf;
                              solve_kwargs=(;),
                              io=stdout,
                              kwargs...)
+    defaults = isnothing(defaults) ? get_defaults_dict(cf) : defaults
+    guesses  = isnothing(guesses)  ? get_guesses_dict(cf)  : guesses
+    bounds   = isnothing(bounds)   ? get_bounds_dict(cf)   : bounds
 
     if isnothing(alg)
         alg = default_compinit_alg(alg_kwargs...)
@@ -599,11 +603,24 @@ function initialize_component(cf;
     # reading observables resolve them to their settable roots. No-op when the component has
     # no aliasmap and no formula reads an observable (bit-identical to the un-canonicalized path).
     am = get_aliasmap(cf)
-    defaults = _merge_overrides(am, defaults, default_overrides, canonicalize_valuedict;
-                                what=:default, verbose, io)
-    guesses  = _merge_overrides(am, guesses, guess_overrides, canonicalize_valuedict;
-                                what=:guess, on_conflict=:keepfirst, verbose, io)
-    bounds   = _merge_overrides(am, bounds, bound_overrides, canonicalize_bounds; verbose, io)
+    defaults          = canonicalize_valuedict(am, defaults; what=:default, verbose, io)
+    default_overrides = canonicalize_valuedict(am, default_overrides; what=:default, verbose, io)
+    guesses           = canonicalize_valuedict(am, guesses; what=:guess, on_conflict=:keepfirst, verbose, io)
+    guess_overrides   = canonicalize_valuedict(am, guess_overrides; what=:guess, on_conflict=:keepfirst, verbose, io)
+    bounds            = canonicalize_bounds(am, bounds; verbose, io)
+    bound_overrides   = canonicalize_bounds(am, bound_overrides; verbose, io)
+
+    if verbose
+        for (name, dict) in (("defaults", default_overrides), ("guesses", guess_overrides),
+                             ("bounds", bound_overrides))
+            (isnothing(dict) || isempty(dict)) && continue
+            rows = [isnothing(v) ? ":$s &removed" : ":$s &= $(_valstring(v))" for (s, v) in dict]
+            print_aligned_group(io, "Additional $name:", rows)
+        end
+    end
+    defaults = _merge_overrides(defaults, default_overrides)
+    guesses  = _merge_overrides(guesses, guess_overrides)
+    bounds   = _merge_overrides(bounds, bound_overrides)
 
     metadata_initformulas = has_initformula(cf) ? get_initformulas(cf) : nothing
     combined_initformulas = collect_formulas(metadata_initformulas, additional_initformula)
@@ -778,17 +795,9 @@ function observable_default_constraint(pre_formula_obs, defaults; verbose=false,
     end
 end
 
-# Merge overrides onto the base dict, each canonicalized first. An override may name any
-# member of an alias class, and only canonical keys compare meaningfully — canonicalizing
-# both sides is what makes the merge a plain key-wise override of the value the caller
-# targeted, and what lets a `nothing` marker remove the class it names. A conflict *within*
-# either dict is the caller contradicting themselves, and is left to the canonicalizer's
-# `on_conflict`.
-function _merge_overrides(am, base, overrides, canonicalizer; kwargs...)
-    merged = canonicalizer(am, base; kwargs...)
-    if !isnothing(overrides)
-        merged = merge(merged, canonicalizer(am, overrides; kwargs...))
-    end
+# Merge canonical overrides onto the canonical base dict. A `nothing` override removes the entry.
+function _merge_overrides(base, overrides)
+    merged = isnothing(overrides) ? base : merge(base, overrides)
     filter(p -> !isnothing(p.second), merged)
 end
 
@@ -803,6 +812,7 @@ end
                           additional_initformula=nothing,
                           additional_guessformula=nothing,
                           additional_initconstraint=nothing,
+                          writeback=nothing,
                           verbose=true,
                           t=NaN,
                           kwargs...)
@@ -824,13 +834,25 @@ symbolic metadata and writes the initialized values back in to the metadata.
 - `additional_guessformula`: Additional guess formulas to apply beyond those in component metadata.
   GuessFormulas compute improved initial guesses for free variables, improving solver convergence.
 - `additional_initconstraint`: Additional initialization constraints to apply beyond those in component metadata
+- `writeback=nothing`: How the result is stored, `:traditional` (default for a component
+  which was never initialized) or `:snapshot`, see below.
 - `verbose`: Whether to print information during initialization
 - `t`: Time at which to solve for steady state. Only relevant for components with explicit time dependency.
 - All other `kwargs` are passed to [`initialize_component`](@ref), see its docstring for details!
 
-When `defaults`, `guesses`, or `bounds` are provided, they replace the corresponding
-metadata in the component model. Any keys in the original metadata that are not in
-the provided dictionaries will be removed, and new keys will be added.
+## Writeback
+Both styles solve the same problem and make `NWState(nw)` return the initialized state. They
+differ in what is stored in the component.
+
+- `:traditional`: the arguments are written into the component as new defaults, guesses and
+  bounds. The solved free symbols are stored as `init`.
+- `:snapshot`: the component's metadata stays untouched and the complete result is stored as
+  a snapshot. Changing the init problem afterwards (a default, a formula, a constraint) drops
+  it.
+
+A component keeps the style of its first init, later calls without the keyword use it again.
+`:snapshot` will become the only style in the next breaking release. Details in the
+[initialization docs](@ref "What the mutating version stores").
 """
 function initialize_component!(cf;
                               defaults=nothing,
@@ -842,90 +864,101 @@ function initialize_component!(cf;
                               additional_initformula=nothing,
                               additional_guessformula=nothing,
                               additional_initconstraint=nothing,
+                              writeback=nothing,
                               verbose=true,
                               t=NaN,
                               io=stdout,
                               kwargs...)
-
-    # metadata is stored on canonical symbols, so everything passed in is compared as such
-    am = get_aliasmap(cf)
-    defaults = canonicalize_valuedict(am, defaults; what=:default, verbose, io)
-    guesses  = canonicalize_valuedict(am, guesses; what=:guess, on_conflict=:keepfirst, verbose, io)
-    bounds   = canonicalize_bounds(am, bounds; verbose, io)
-    default_overrides = canonicalize_valuedict(am, default_overrides; what=:default, verbose, io)
-    guess_overrides   = canonicalize_valuedict(am, guess_overrides; what=:guess, on_conflict=:keepfirst, verbose, io)
-    bound_overrides   = canonicalize_bounds(am, bound_overrides; verbose, io)
-
-    # Synchronize defaults, guesses, and bounds
-    _sync_metadata!(cf, defaults, get_defaults_dict, set_default!, delete_default!, "default", verbose, io)
-    _sync_metadata!(cf, guesses,  get_guesses_dict,  set_guess!,   delete_guess!,   "guess",   verbose, io)
-    _sync_metadata!(cf, bounds,   get_bounds_dict,   set_bounds!,  delete_bounds!,  "bounds",  verbose, io)
-
-    for (name, set_fn!, rm_fn!, dict) in (
-        ("default", set_default!, delete_default!, default_overrides),
-        ("guess", set_guess!, delete_guess!, guess_overrides),
-        ("bound", set_bounds!, delete_bounds!, bound_overrides)
-    )
-        isnothing(dict) && continue
-        rows = String[]
-        for (sym, val) in dict
-            if !isnothing(val)
-                set_fn!(cf, sym, val)
-                verbose && push!(rows, ":$sym &= $(_valstring(val))")
-            else
-                rm_fn!(cf, sym)
-                verbose && push!(rows, ":$sym &removed")
-            end
+    if writeback ∉ (nothing, :traditional, :snapshot)
+        throw(ArgumentError("writeback has to be :traditional or :snapshot, got $(repr(writeback))."))
+    end
+    # an explicit keyword wins over the style of the component, which wins over :traditional
+    previous = writeback_style(cf)
+    style = something(writeback, previous, :traditional)
+    if !isnothing(previous) && previous != style
+        note = ""
+        if previous === :traditional
+            note = " Defaults written by a traditional init stay in the metadata and are read \
+                    like the defaults of the model."
         end
-        verbose && print_aligned_group(io, "Additional $(name)s:", rows)
+        @warn "Component $(cf.name) has writeback style $(repr(previous)) and is now initialized \
+               with writeback=$(repr(style)), which switches its style.$note"
+    end
+    # the style holds from here on, also if the solve fails; this clears the init values or the
+    # snapshot, whichever the style does not use
+    set_writeback_style!(cf, style)
+
+    if style === :traditional
+        # the arguments go into the metadata, the solve then reads everything from there.
+        # Metadata is stored on canonical symbols, so everything passed in is compared as such.
+        am = get_aliasmap(cf)
+        defaults = canonicalize_valuedict(am, defaults; what=:default, verbose, io)
+        guesses  = canonicalize_valuedict(am, guesses; what=:guess, on_conflict=:keepfirst, verbose, io)
+        bounds   = canonicalize_bounds(am, bounds; verbose, io)
+        default_overrides = canonicalize_valuedict(am, default_overrides; what=:default, verbose, io)
+        guess_overrides   = canonicalize_valuedict(am, guess_overrides; what=:guess, on_conflict=:keepfirst, verbose, io)
+        bound_overrides   = canonicalize_bounds(am, bound_overrides; verbose, io)
+
+        provided_defaults = _merge_overrides(something(defaults, get_defaults_dict(cf)), default_overrides)
+        provided_guesses  = _merge_overrides(something(guesses, get_guesses_dict(cf)), guess_overrides)
+        provided_bounds   = _merge_overrides(something(bounds, get_bounds_dict(cf)), bound_overrides)
+        _sync_metadata!(cf, provided_defaults, get_defaults_dict, set_default!, delete_default!, "default", verbose, io)
+        _sync_metadata!(cf, provided_guesses,  get_guesses_dict,  set_guess!,   delete_guess!,   "guess",   verbose, io)
+        _sync_metadata!(cf, provided_bounds,   get_bounds_dict,   set_bounds!,  delete_bounds!,  "bounds",  verbose, io)
+
+        # reset the kw for the inner non-mutating call
+        defaults = guesses = bounds = nothing
+        default_overrides = guess_overrides = bound_overrides = nothing
     end
 
     # make sure to get back the final defaults/guesses after applying formulas
     _final_defaults = Ref{Dict{Symbol,Float64}}()
     _final_guesses = Ref{Dict{Symbol,Float64}}()
 
-    # Now proceed with initialization using the updated metadata
     init_state = initialize_component(
         cf;
-        additional_initformula=additional_initformula,
-        additional_guessformula=additional_guessformula,
-        additional_initconstraint=additional_initconstraint,
-        verbose=verbose,
-        t=t,
+        defaults,
+        guesses,
+        bounds,
+        default_overrides,
+        guess_overrides,
+        bound_overrides,
+        additional_initformula,
+        additional_guessformula,
+        additional_initconstraint,
+        verbose,
+        t,
         _final_defaults,
         _final_guesses,
         io,
-        kwargs...  # Only pass the remaining kwargs
+        kwargs...
     )
 
-    # delete all inits
-    for s in keys(get_inits_dict(cf))
-        delete_init!(cf, s)
-    end
-
-    # Write back only formula outputs that *overrode* a pre-existing default. Init formulas
-    # are strong and may overpower a default, and such an override must persist as a default.
-    # Fresh formula outputs (no prior default) are deliberately NOT written here: they are
-    # already in `init_state` (a formula output is fixed, so it survives the solve untouched)
-    # and the init writeback below turns them into `init` metadata. This means (a) formulas
-    # never inflate the set of defaults, and (b) a future "weak" formula that only writes when
-    # no default exists will not self-lock by persisting its own output as a default.
-    for (sym, val) in _final_defaults[]
-        if has_default(cf, sym) && get_default(cf, sym) != val
-            set_default!(cf, sym, val)
+    if style === :traditional
+        # Write back only formula outputs that *overrode* a pre-existing default. Init formulas
+        # are strong and may overpower a default, and such an override must persist as a default.
+        # Fresh formula outputs (no prior default) are deliberately NOT written here: they are
+        # already in `init_state` (a formula output is fixed, so it survives the solve untouched)
+        # and the init writeback below turns them into `init` metadata. This means (a) formulas
+        # never inflate the set of defaults, and (b) a "weak" formula that only writes when
+        # no default exists will not self-lock by persisting its own output as a default.
+        for (sym, val) in _final_defaults[]
+            if has_default(cf, sym) && get_default(cf, sym) != val
+                set_default!(cf, sym, val)
+            end
         end
-    end
-    for (sym, val) in _final_guesses[]
-        if !has_guess(cf, sym) || get_guess(cf, sym) != val
-            set_guess!(cf, sym, val)
+        for (sym, val) in _final_guesses[]
+            if !has_guess(cf, sym) || get_guess(cf, sym) != val
+                set_guess!(cf, sym, val)
+            end
         end
-    end
-    # Write back the initialized values to the component metadata
-    for (sym, val) in init_state
-        if !has_default(cf, sym)
-            # No default exists, store as init value
-            set_init!(cf, sym, val)
+        strip_inits!(cf)
+        for (sym, val) in init_state
+            has_default(cf, sym) || set_init!(cf, sym, val)
         end
+    else # style === :snapshot
+        # the model's defaults, guesses and bounds stay untouched
+        set_metadata!(cf, :init_snapshot, Dict{Symbol,Float64}(init_state))
     end
 
     cf
@@ -963,10 +996,6 @@ function _sync_metadata!(cf, provided, get_orig_fn, set_fn!, remove_fn!, type_na
     end
 end
 
-
-function isinitialized(cf::ComponentModel)
-    all(has_default_or_init(cf, s) || is_unused(cf, s) for s in vcat(sym(cf), psym(cf)))
-end
 
 """
     init_residual(cf::ComponentModel, [state=get_defaults_or_inits_dict(cf)];
@@ -1181,6 +1210,7 @@ initialize_docstring = raw"""
         additional_guessformula=nothing,
         additional_initconstraint=nothing,
         constrain_obs_defaults=false,
+        writeback=nothing,
         verbose=false,
         subverbose=false,
         warn=true,
@@ -1217,6 +1247,8 @@ state again, as it is stored in the metadata.
 - `additional_initconstraint`: Dictionary mapping component indices (VIndex/EIndex) to additional initialization constraints.
 - `constrain_obs_defaults`: Whether defaults on observables become init constraints,
   see [`initialize_component`](@ref).
+- `writeback`: Only for the mutating version: how each component stores its result,
+  `:traditional` or `:snapshot`, see [`initialize_component!`](@ref).
 - `verbose`: Whether to print information about each component initialization
 - `subverbose`: Whether to print detailed information within component initialization. Can be Vector [VIndex(1), EIndex(3), ...] for selective output
 - `warn`: Whether to print warnings when a component initialization stalls or fails within tolerance
@@ -1266,6 +1298,7 @@ function _initialize_componentwise(
     additional_guessformula=nothing,
     additional_initconstraint=nothing,
     constrain_obs_defaults=false,
+    writeback=nothing,
     verbose=false,
     subverbose=false,
     warn=true,
@@ -1359,6 +1392,7 @@ function _initialize_componentwise(
                 additional_guessformula=_add_guessformula,
                 additional_initconstraint=_add_initconstraint,
                 constrain_obs_defaults=constrain_obs_defaults,
+                writeback=writeback,
                 verbose=_subverbose,
                 warn=warn,
                 t=t,
@@ -1399,6 +1433,7 @@ function _initialize_componentwise(
                 additional_guessformula=_add_guessformula,
                 additional_initconstraint=_add_initconstraint,
                 constrain_obs_defaults=constrain_obs_defaults,
+                writeback=writeback,
                 verbose=_subverbose,
                 warn=warn,
                 t=t,

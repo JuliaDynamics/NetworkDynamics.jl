@@ -37,26 +37,11 @@ Base.eltype(p::NWParameter) = eltype(p.pflat)
 Base.length(s::NWParameter) = length(s.pflat)
 
 """
-    NWParameter(nw::Network;
-                ptype=Vector{Float64}, pfill=filltype(ptype), default=true)
+    NWParameter(nw::Network; kwargs...)
 
-Creates "empty" `NWParameter` object for the Network `nw` with flat type `ptype`.
-The array will be prefilled with `pfill` (defaults to NaN).
-
-If `default=true` the default parameter values attached to the network components will be loaded.
+Returns the parameters of `NWState(nw; kwargs...)`, with the same keywords, see [`NWState`](@ref).
 """
-function NWParameter(nw::Network; ptype=Vector{Float64}, pfill=filltype(ptype), default=true)
-    pflat = _init_flat(ptype, pdim(nw), pfill)
-    p = NWParameter(nw, pflat)
-    default || return p
-    defaults = SII.default_values(nw)
-    for (i, sym) in enumerate(SII.parameter_symbols(nw))
-        if haskey(defaults, sym)
-            pflat[i] = defaults[sym]
-        end
-    end
-    return p
-end
+NWParameter(nw::Network; kwargs...) = NWState(nw; kwargs...).p
 
 """
     NWParameter(p::NWParameter; ptype=typeof(p.pflat))
@@ -153,7 +138,9 @@ Creates "empty" `NWState` object for the Network `nw` with flat types
 `utype` & `ptype`. The arrays will be prefilled with `ufill` and `pfill`
 respectively (defaults to NaN).
 
-If `default=true` the state & parameter values are filled in the following order:
+If `default=true` the state & parameter values are filled in the following order.
+A component with an init snapshot (from `writeback=:snapshot`, see
+[`initialize_component!`](@ref)) is filled from the snapshot alone, without the steps below.
  1. `default` metadata values, falling back to `init` metadata values.
  2. If `apply_formulas=true`: [`InitFormula`](@ref)s whose inputs are all
     non-`NaN` are evaluated (in topological order). Formulas always overwrite
@@ -177,7 +164,7 @@ function NWState(nw::Network;
                  default=true, guess=false, apply_formulas=true,
                  verbose=false)
     uflat = _init_flat(utype, dim(nw), ufill)
-    p = NWParameter(nw; ptype, pfill, default=false)
+    p = NWParameter(nw, _init_flat(ptype, pdim(nw), pfill))
     s = NWState(nw, uflat, p, nothing)
     default || return s
 
@@ -209,6 +196,11 @@ function _get_appropriate_dict(cidx, cm; guess, apply_formulas, verbose, additio
     # states and parameters: all an `NWState` can hold, hence both what the passes below aim at
     # and what survives the filter at the end
     valid_keys = Set(vcat(sym(cm), psym(cm)))
+
+    # the init snapshot is the complete state, nothing to derive
+    snapshot = init_snapshot(cm)
+    isnothing(snapshot) || return filter(p -> p.first ∈ valid_keys, snapshot)
+
     defaults = canonicalize_valuedict(am, get_defaults_or_inits_dict(cm); what=:default, verbose)
     # fold the network-resolved `default_from` weak formulas (passed per component by the
     # constructor) into the component's own init formulas, so a `default_from` copy also
