@@ -1,0 +1,72 @@
+% The coupling model: every vertex and edge is an input-output system, the graph wires them up.
+% Potentials (vertex outputs) are blue, flows (edge outputs) are orange.
+% Compile: lualatex coupling.tex
+\documentclass[tikz, border=2pt]{standalone}
+\usepackage{amsmath}
+% Same font setup as the JOSS template (inara, default.latex): New Computer Modern Sans for
+% text, New Computer Modern Math, Hack for code. Hack falls back to DejaVu Sans Mono, which it
+% is derived from, on machines that do not have it.
+\usepackage{fontspec}
+\defaultfontfeatures{Scale=MatchLowercase}
+\defaultfontfeatures[\sffamily]{Ligatures=TeX}
+\defaultfontfeatures[\rmfamily]{Ligatures=TeX,Scale=1}
+\usepackage{fontsetup}
+\IfFontExistsTF{Hack}{\setmonofont{Hack}}{\setmonofont{DejaVu Sans Mono}}
+\renewcommand\familydefault{\sfdefault}
+\usetikzlibrary{arrows.meta, calc}
+
+\definecolor{vcol}{HTML}{0072B2} % vertices, potentials
+\definecolor{ecol}{HTML}{E69F00} % edges, flows
+\newcommand{\pot}[1]{\textcolor{vcol}{#1}}
+\newcommand{\flo}[1]{\textcolor{ecol}{#1}}
+
+\begin{document}
+\begin{tikzpicture}[
+    font=\small,
+    vert/.style={draw=vcol, very thick, circle, fill=vcol!12, minimum size=7mm, inner sep=0pt},
+    edge/.style={ecol, line width=1.6pt},
+    stub/.style={ecol!55, line width=1.6pt},
+    pot/.style={-{Stealth[length=2mm, width=1.6mm]}, vcol, thick},
+    flow/.style={-{Stealth[length=2mm, width=1.6mm]}, ecol, thick},
+    eqs/.style={anchor=south, inner sep=2pt},
+  ]
+  \node[vert] (n1) at (0, 0) {$i$};
+  \node[vert] (n2) at (8.6, 0) {$j$};
+
+  % the rest of the network, only hinted at
+  \draw[stub] (n1) -- ++(-1.3, -0.9);
+  \draw[stub] (n1) -- ++(0.5, -1.3);
+  \draw[stub] (n2) -- ++(1.3, -0.9);
+  \draw[stub] (n2) -- ++(-0.4, -1.3);
+  \draw[stub] (n2) -- ++(1.4, 0.5);
+
+  \draw[edge] (n1) -- (n2);
+
+  % what travels along the edge, at both ends
+  \draw[pot]  ([yshift= 2.2mm]n1.east) ++(0.15, 0) -- ++(1.3, 0)
+    node[midway, above=-1pt] {$\pot{y^{\mathrm v}_i}$};
+  \draw[flow] ([yshift=-2.2mm]n1.east) ++(1.45, 0) -- ++(-1.3, 0)
+    node[midway, below=-1pt] {$\flo{y^{\mathrm e}_{\mathrm{src}}}$};
+  \draw[pot]  ([yshift= 2.2mm]n2.west) ++(-0.15, 0) -- ++(-1.3, 0)
+    node[midway, above=-1pt] {$\pot{y^{\mathrm v}_j}$};
+  \draw[flow] ([yshift=-2.2mm]n2.west) ++(-1.45, 0) -- ++(1.3, 0)
+    node[midway, below=-1pt] {$\flo{y^{\mathrm e}_{\mathrm{dst}}}$};
+
+  % vertex i
+  \node[eqs] at ([yshift=4mm]n1.north) {$\begin{aligned}
+      M\dot x &= f^{\mathrm v}\bigl(x, \textstyle\sum_k \flo{y^{\mathrm e}_k}, p, t\bigr)\\
+      \pot{y^{\mathrm v}_i} &= g^{\mathrm v}(x, p, t)
+    \end{aligned}$};
+  % edge i -> j
+  \node[eqs] at ([yshift=4mm]$(n1)!0.5!(n2)$) {$\begin{aligned}
+      M\dot x &= f^{\mathrm e}\bigl(x, \pot{y^{\mathrm v}_i}, \pot{y^{\mathrm v}_j}, p, t\bigr)\\
+      \flo{y^{\mathrm e}_{\mathrm{src}}},\, \flo{y^{\mathrm e}_{\mathrm{dst}}}
+        &= g^{\mathrm e}\bigl(x, \pot{y^{\mathrm v}_i}, \pot{y^{\mathrm v}_j}, p, t\bigr)
+    \end{aligned}$};
+  % vertex j
+  \node[eqs] at ([yshift=4mm]n2.north) {$\begin{aligned}
+      M\dot x &= f^{\mathrm v}\bigl(x, \textstyle\sum_k \flo{y^{\mathrm e}_k}, p, t\bigr)\\
+      \pot{y^{\mathrm v}_j} &= g^{\mathrm v}(x, p, t)
+    \end{aligned}$};
+\end{tikzpicture}
+\end{document}
