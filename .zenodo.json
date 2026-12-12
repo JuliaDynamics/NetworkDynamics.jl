@@ -1,18 +1,15 @@
 {
   "upload_type": "software",
 
-  "title": "NetworkDynamics.jl",
+  "title": "NetworkDynamics.jl: A Toolbox for Modeling Differential-Algebraic Systems on Graphs",
+
+  "version": "1.5.0",
 
   "creators": [
     {
       "name": "Würfel, Hans",
       "affiliation": "Potsdam Institute for Climate Impact Research (PIK)",
       "orcid": "0000-0003-2431-5480"
-    },
-    {
-      "name": "Lindner, Michael",
-      "affiliation": "Technische Universität Berlin",
-      "orcid": "0000-0001-9697-7577"
     },
     {
       "name": "Hellmann, Frank",
@@ -27,6 +24,12 @@
       "type": "ContactPerson",
       "affiliation": "Potsdam Institute for Climate Impact Research (PIK)",
       "orcid": "0000-0001-5635-4949"
+    },
+    {
+      "name": "Lindner, Michael",
+      "type": "ProjectMember",
+      "affiliation": "Technische Universität Berlin",
+      "orcid": "0000-0001-9697-7577"
     }
   ],
 
