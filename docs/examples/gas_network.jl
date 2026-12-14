@@ -17,13 +17,20 @@ using NetworkDynamics
 using ModelingToolkitBase
 using DynamicQuantities
 using ModelingToolkitBase: D as Dt, t as t
-using SciCompDSL
 using Test
 using StaticArrays
 using DataInterpolations
 using OrdinaryDiffEqTsit5
 using CairoMakie
 CairoMakie.activate!(type="svg") #hide
+
+#=
+We also switch on the model cache of NetworkDynamics. The three pipes share one model
+structure, so with the cache on the pipe system is built and compiled only once (see
+[Model Caching](@ref)).
+=#
+NetworkDynamics.set_mtk_cache!(:on)
+nothing #hide
 
 #=
 ## Node Models
@@ -36,19 +43,21 @@ There are 2 node models used in the paper. The first node type has a constant
 pressure.
 Additionally, we add some "internal" state `q̃_inj` which we want to plot later (see also [Observables](@ref)).
 =#
-@mtkmodel ConstantPressureNode begin
-    @parameters begin
+@component function ConstantPressureNode(; name, defaults...)
+    params = @parameters begin
         p_set, [description="Constant pressure setpoint", unit=u"Pa"]
     end
-    @variables begin
+    vars = @variables begin
         p(t), [description="Pressure", unit=u"Pa", output=true]
         q̃_nw(t), [description="aggregated flow from pipes into node", unit=u"m^3/s", input=true]
         q̃_inj(t), [description="internal state for introspection", unit=u"m^3/s"]
     end
-    @equations begin
+    eqs = [
         p ~ p_set
         q̃_inj ~ -q̃_nw
-    end
+    ]
+    sys = System(eqs, t, vars, params; name)
+    set_mtk_defaults(sys, defaults)
 end
 nothing #hide
 
@@ -56,27 +65,27 @@ nothing #hide
 The second node model is a variable pressure node. It has one output state (the pressure) and one input state,
 the aggregated flows from the connected pipes.
 As an internal state we have the injected flow from our source/load.
-The source/load behavior itself is provided via a time-dependent function.
+The source/load behavior itself is provided via a time-dependent function `load_profile`,
+which is passed as a keyword argument.
 =#
-@mtkmodel VariablePressureNode begin
-    @structural_parameters begin
-        load_profile # time dependent load profile
-    end
-    @constants begin
+@component function VariablePressureNode(; name, load_profile, defaults...)
+    consts = @constants begin
         load_unit = 1, [description="unit of the load profile", unit=u"m^3/s"]
     end
-    @parameters begin
+    params = @parameters begin
         C, [description="Lumped capacitance of connected pipes", unit=u"m^4 * s^2 / kg"]
     end
-    @variables begin
+    vars = @variables begin
         p(t)=5e6, [description="Pressure", unit=u"Pa", output=true]
         q̃_inj(t), [description="external injection into node", unit=u"m^3/s"]
         q̃_nw(t), [description="aggregated flow from pipes into node", unit=u"m^3/s", input=true]
     end
-    @equations begin
+    eqs = [
         q̃_inj ~ load_profile(t) * load_unit
         C * Dt(p) ~ q̃_inj + q̃_nw # (30)
-    end
+    ]
+    sys = System(eqs, t, vars, [consts; params]; name)
+    set_mtk_defaults(sys, defaults)
 end
 nothing #hide
 
@@ -87,9 +96,13 @@ The pipe is modeled as a first-order ODE for the volumetric flow at the `dst` en
 the pressure at the source and the pressure at the destination end.
 Later on, we'll specify the model to be antisymmetric, thus the flow is calculated explicitly for the
 destination end, but the source end will just receive that times (-1).
+
+The pipe is defined with [`@cached_component`](@ref NetworkDynamics.@cached_component). It
+takes no structural arguments, so every pipe reuses the system of the first one, and all
+keyword arguments of a call become defaults of its parameters and states.
 =#
-@mtkmodel Pipe begin
-    @parameters begin
+@cached_component function GasPipe(; name)
+    params = @parameters begin
         L, [description="Length of pipe", unit=u"m"]
         D, [description="Diameter of pipe", unit=u"m"]
         A, [description="Cross-sectional area of pipe", unit=u"m^2"]
@@ -106,7 +119,7 @@ destination end, but the source end will just receive that times (-1).
         ρ̃, [description="standard density", unit=u"kg/m^3"]
         p̃, [description="standard pressure", unit=us"Pa"]
     end
-    @variables begin
+    vars = @variables begin
         p_src(t), [description="Pressure at source end", unit=us"Pa", input=true]
         p_dst(t), [description="Pressure at destination end", unit=us"Pa", input=true]
         q̃(t)=1, [description="Flow through pipe", unit=u"m^3/s", output=true]
@@ -118,7 +131,7 @@ destination end, but the source end will just receive that times (-1).
         ρ(t), [description="density", unit=u"kg/m^3"]
         c(t), [description="speed of sound", unit=u"m/s"]
     end
-    @equations begin
+    eqs = [
         Z ~ 1 - 3.52 * pM/pc * exp(-2.26*(T/Tc)) + 0.274 * (pM/pc)^2 * exp(-1.878*(T/Tc)) # (5)
         ρ ~ pM / (Rs * T * Z) # (4)
 
@@ -138,7 +151,8 @@ destination end, but the source end will just receive that times (-1).
         pM ~ 2/3*(p_src + p_dst - (p_src*p_dst)/(p_src + p_dst)) # (20)
 
         Dt(q̃) ~ A/(L*ρ̃)*(-(λe * ρ̃^2 * c^2 * L * abs(q̃))/(2 * D * A^2 * pM) * q̃ - (g * L * sinθ)/(c^2) * pM + (p_src - p_dst)) # (31)
-    end
+    ]
+    System(eqs, t, vars, params; name)
 end
 nothing #hide
 
@@ -239,6 +253,7 @@ To build the network, we first need to define the components. This is a two-step
 
 In the first step we can use the keyword arguments to pass "default" values for our parameters and states.
 Those values will be automatically transferred to the metadata of the component model in the second step.
+Values with units are converted to the units declared in the model.
 
 The second step requires to define the interface variables, i.e. what are the "input" states of your
 component model and what are the "output" states.
@@ -261,9 +276,9 @@ There is a single output state: the volumetric flow. However, we also need to te
 NetworkDynamics about the coupling type. In this case we use `AntiSymmetric`, which
 means that the source end will receive the same flow, just with inverted sign.
 =#
-@named e12_mtk = Pipe(; L=L₁₂, sinθ=sinθ₁₂, D, A, γ, η, r, g, T, Tc, pc, Rs, c̃, ρ̃, p̃)
-@named e13_mtk = Pipe(; L=L₁₃, sinθ=sinθ₁₃, D, A, γ, η, r, g, T, Tc, pc, Rs, c̃, ρ̃, p̃)
-@named e23_mtk = Pipe(; L=L₂₃, sinθ=sinθ₂₃, D, A, γ, η, r, g, T, Tc, pc, Rs, c̃, ρ̃, p̃)
+@named e12_mtk = GasPipe(; L=L₁₂, sinθ=sinθ₁₂, D, A, γ, η, r, g, T, Tc, pc, Rs, c̃, ρ̃, p̃)
+@named e13_mtk = GasPipe(; L=L₁₃, sinθ=sinθ₁₃, D, A, γ, η, r, g, T, Tc, pc, Rs, c̃, ρ̃, p̃)
+@named e23_mtk = GasPipe(; L=L₂₃, sinθ=sinθ₂₃, D, A, γ, η, r, g, T, Tc, pc, Rs, c̃, ρ̃, p̃)
 
 e12 = EdgeModel(e12_mtk, [:p_src], [:p_dst], AntiSymmetric([:q̃]); name=:e12, src=1, dst=2)
 e13 = EdgeModel(e13_mtk, [:p_src], [:p_dst], AntiSymmetric([:q̃]); name=:e13, src=1, dst=3)
@@ -389,3 +404,7 @@ fig = begin
     axislegend(ax, position=:rb)
     _fig
 end
+
+#-
+NetworkDynamics.set_mtk_cache!(:off) #hide
+nothing #hide

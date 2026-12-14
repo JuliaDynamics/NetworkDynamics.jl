@@ -3,6 +3,7 @@ using ModelingToolkitBase
 using ModelingToolkitBase: t_nounits as t, D_nounits as Dt
 using SciMLBase
 using ForwardDiff
+using DynamicQuantities: @u_str, @us_str
 
 @__MODULE__()==Main ? includet(joinpath(pkgdir(NetworkDynamics), "test", "ComponentLibrary.jl")) : (const Lib = Main.Lib)
 
@@ -279,5 +280,22 @@ using ForwardDiff
         @test _defaults(out)[:in₊a] == 5
         @test _defaults(out)[:in₊x] == 4
         @test _defaults(out)[:z] == 10
+    end
+
+    @testset "set_mtk_defaults converts quantities to the declared unit" begin
+        @variables x(t) [unit=u"km"] y(t) [unit=u"m"] z(t)
+        @parameters P [unit=us"MW"]
+        sys = System([Dt(x) ~ 0, Dt(y) ~ 0, Dt(z) ~ 0], t, [x, y, z], [P]; name=:units)
+
+        function _default(sys, sym)
+            unwrap_const(ModelingToolkitBase.get_initial_conditions(sys)[sym])
+        end
+        @test _default(set_mtk_defaults(sys, (; x = 5u"km")), x) ≈ 5
+        @test _default(set_mtk_defaults(sys, (; x = 3u"m")), x) ≈ 0.003
+        @test _default(set_mtk_defaults(sys, (; y = 2u"km")), y) ≈ 2000
+        @test _default(set_mtk_defaults(sys, (; P = 2u"kW")), P) ≈ 0.002
+        @test _default(set_mtk_defaults(sys, (; P = 2us"kW")), P) ≈ 0.002
+        @test_throws "cannot be converted" set_mtk_defaults(sys, (; x = 1u"s"))
+        @test_throws "declares no unit" set_mtk_defaults(sys, (; z = 1u"m"))
     end
 end

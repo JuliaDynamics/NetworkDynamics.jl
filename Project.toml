@@ -52,6 +52,7 @@ TimerOutputs = "a759f4b9-e2f1-59dc-863e-4aeb61b1ea8f"
 Adapt = "79e6a3ab-5dfb-504d-930d-738a2a938a0e"
 CUDA = "052768ef-5323-5732-b1bb-66c8b64840ba"
 DataFrames = "a93c6f00-e57d-5684-b7b6-d8193f3e46c0"
+DynamicQuantities = "06fc5a27-2a28-4c7c-a15d-362465fb6821"
 ModelingToolkitBase = "7771a370-6774-4173-bd38-47e70ca0b839"
 OrdinaryDiffEqNonlinearSolve = "127b3ac7-2247-4354-8eb6-78cf4e7c58e8"
 SymbolicUtils = "d1185830-fcd6-423d-90d6-eec64667417b"
@@ -60,6 +61,7 @@ Symbolics = "0c5d862f-8b57-4792-8d23-62f2024744c7"
 [extensions]
 NetworkDynamicsCUDAExt = ["CUDA", "Adapt"]
 NetworkDynamicsDataFramesExt = ["DataFrames"]
+NetworkDynamicsDynamicQuantitiesExt = ["DynamicQuantities", "ModelingToolkitBase"]
 NetworkDynamicsMTKExt = ["ModelingToolkitBase", "SymbolicUtils", "Symbolics", "Moshi"]
 NetworkDynamicsSymbolicsExt = ["Symbolics", "MacroTools"]
 
@@ -75,6 +77,7 @@ DataFrames = "1"
 DiffEqBase = "7"
 DiffEqCallbacks = "4.6"
 DifferentiationInterface = "0.7"
+DynamicQuantities = "1.4"
 FastClosures = "0.3.2"
 ForwardDiff = "0.10.36, 1"
 GPUArraysCore = "0.2.0"

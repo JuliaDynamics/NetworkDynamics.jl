@@ -111,7 +111,7 @@ function generate_massmatrix(eqs::AbstractVector{Equation})
     return M==I ? I : M
 end
 
-function warn_missing_features(sys)
+function check_missing_features(sys)
     cev = _collect_continuous_events(sys)
     dev = _collect_discrete_events(sys)
     if !isempty(cev) || !isempty(dev)
@@ -126,7 +126,12 @@ function warn_missing_features(sys)
     # flattened ones only collected to name the culprits
     _has_unsupported_variables(sys) || return
     vars = parameters(sys) ∪ unknowns(sys)
-    any(_is_vector_variable, vars) && @warn "NetworkDynamics does not support vector-variables or vector-parameters in MTK models. Detected: $(join(repr.(filter(_is_vector_variable, vars)), ", "))"
+    vecvars = filter(_is_vector_variable, vars)
+    if !isempty(vecvars)
+        throw(ArgumentError("NetworkDynamics does not support vector variables or vector parameters \
+            in MTK models. Detected: $(join(repr.(vecvars), ", ")). Declare them as separate \
+            scalar variables instead."))
+    end
 
     if any(_is_discrete, vars)
         @warn "Model contains variables defined via @discretes. This is not supported in NetworkDynamics. \
@@ -153,7 +158,8 @@ function _has_unsupported_variables(sys)
     end
     found
 end
-_is_vector_variable(v) = iscall(v) && operation(v) === Base.getindex
+# an array symbol like `x(t)[1:2]`, or one element of it once scalarized
+_is_vector_variable(v) = Symbolics.isarraysymbolic(v) || (iscall(v) && operation(v) === Base.getindex)
 # `@discretes` symbols land in `parameters` or `unknowns` depending on how the `System` was
 # built, so both are checked. `VariableSource` is the macro that declared a symbol.
 function _is_discrete(v)
@@ -326,6 +332,7 @@ function NetworkDynamics.set_mtk_defaults(sys::System, pairs)
     bindings_changed = false
     for (name, s, v) in zip(names, symbols, defs)
         us = unwrap(s)
+        v = NetworkDynamics.strip_default_unit(us, v)
         # like `@variables x(t)=nothing`, `nothing` means no default
         if isnothing(v)
             # a subsystem keeps its own default, which `initial_conditions` merges back in

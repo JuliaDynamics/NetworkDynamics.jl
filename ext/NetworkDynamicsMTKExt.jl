@@ -190,7 +190,7 @@ end
 # single-sided edge has only dst outputs, and its `g` gets wrapped with `gwrap`.
 function _mtk_component(T, sys, ins, outs; gwrap=identity, verbose, name, ff_to_constraint,
                         assume_io_coupling, extin, mtkcompile, kwargs...)
-    warn_missing_features(sys)
+    check_missing_features(sys)
     mdcache = symbol_metadata_cache(sys)
     sys = resolve_bound_to(sys, mdcache)
 

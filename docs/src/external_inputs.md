@@ -117,21 +117,22 @@ using NetworkDynamics
 using OrdinaryDiffEqTsit5
 using ModelingToolkitBase
 using ModelingToolkitBase: t_nounits as t, D_nounits as Dt
-using SciCompDSL
 using CairoMakie
 
-@mtkmodel Resistor begin
-    @variables begin
+@component function Resistor(; name, defaults...)
+    vars = @variables begin
         i(t), [description="Current at dst end"]
         V_src(t), [description="Voltage at src end"]
         V_dst(t), [description="Voltage at dst end"]
     end
-    @parameters begin
+    params = @parameters begin
         R=0.1, [description="Resistance"]
     end
-    @equations begin
+    eqs = [
         i ~ (V_src - V_dst)/R
-    end
+    ]
+    sys = System(eqs, t, vars, params; name)
+    set_mtk_defaults(sys, defaults)
 end
 @named resistor = Resistor()
 resistor_edge = EdgeModel(resistor, [:V_src], [:V_dst], AntiSymmetric([:i]); src=:load, dst=:source)
@@ -139,27 +140,29 @@ resistor_edge = EdgeModel(resistor, [:V_src], [:V_dst], AntiSymmetric([:i]); src
 
 Then we define the "load" vertex with sinusoidal load profile:
 ```@example extin_mtk
-@mtkmodel Load begin
-    @variables begin
+@component function Load(; name, defaults...)
+    vars = @variables begin
         V(t)=0.5, [description="Voltage"]
         i_load(t), [description="Load current"]
         i_grid(t), [description="Current from grid"]
     end
-    @parameters begin
+    params = @parameters begin
         C=1, [description="Capacitance"]
     end
-    @equations begin
+    eqs = [
         i_load ~ 1 + 0.1*sin(t)
         Dt(V) ~ 1/C*(i_grid - i_load)
-    end
+    ]
+    sys = System(eqs, t, vars, params; name)
+    set_mtk_defaults(sys, defaults)
 end
 @named load = Load()
 load_vertex = VertexModel(load, [:i_grid], [:V]; vidx=2)
 ```
 Lastly, we define the "source" vertex
 ```@example extin_mtk
-@mtkmodel Source begin
-    @variables begin
+@component function Source(; name, defaults...)
+    vars = @variables begin
         V(t)=0.5, [description="Voltage"]
         ξ(t)=0, [description="Integrator state"]
         i_grid(t), [description="Current from grid"]
@@ -167,18 +170,20 @@ Lastly, we define the "source" vertex
         Δ(t), [description="Tracking Error"]
         V_load(t), [description="Voltage at load"]
     end
-    @parameters begin
+    params = @parameters begin
         C=1, [description="Capacitance"]
         Vref=1, [description="Reference voltage"]
         Ki=0.5, [description="Integral gain"]
         Kp=10, [description="Proportional gain"]
     end
-    @equations begin
+    eqs = [
         Δ ~ Vref - V_load
         Dt(ξ) ~ Δ
         i_source ~ Kp*Δ + Ki*ξ
         Dt(V) ~ 1/C*(i_grid + i_source)
-    end
+    ]
+    sys = System(eqs, t, vars, params; name)
+    set_mtk_defaults(sys, defaults)
 end
 @named source = Source()
 source_vertex = VertexModel(source, [:i_grid], [:V];

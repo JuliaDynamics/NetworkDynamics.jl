@@ -2,7 +2,6 @@ using NetworkDynamics
 using NetworkDynamics: get_initformulas, set_default!, set_guess!, get_metadata, get_aliasmap, obssym
 using ModelingToolkitBase
 using ModelingToolkitBase: t_nounits as t, D_nounits as D, System, @named, @variables, @parameters
-using SciCompDSL: @mtkmodel
 using Test
 
 # `optional` is the source-side escape hatch: a formula whose inputs never became known is
@@ -12,9 +11,9 @@ using Test
 # The block below is that case. A first-order lag whose steady state is `y = K*u` carries both
 # directions, and the container anchors either end — or neither.
 
-# Not an `@mtkmodel`: a variable option can only reference variables declared before it, and the
-# two directions reference each other. The backward one goes on the system instead, which is the
-# other spelling of the same thing.
+# A variable option can only reference variables declared before it, and the two directions
+# reference each other. The backward one goes on the system instead, which is the other spelling
+# of the same thing.
 "A first-order lag with gain. In steady state `x = u` and therefore `y = K*u`."
 function Lag(; name)
     @parameters K=1.5 T=2.0
@@ -30,18 +29,18 @@ end
 # The container wires the block between the component's input and output. The factors 2 and 3
 # keep `ll₊u`/`ll₊y` from collapsing into `i`/`o` as plain aliases, so the block's own symbols
 # stay visible during initialization.
-@mtkmodel LagBus begin
-    @components begin
-        ll = Lag()
-    end
-    @variables begin
+@component function LagBus(; name, defaults...)
+    @named ll = Lag()
+    vars = @variables begin
         i(t), [input = true]
         o(t), [output = true]
     end
-    @equations begin
+    eqs = [
         ll.u ~ 2 * i
         o ~ 3 * ll.y
-    end
+    ]
+    sys = System(eqs, t, vars, []; name, systems=[ll])
+    set_mtk_defaults(sys, defaults)
 end
 
 function lagbus(; anchor...)

@@ -4,7 +4,6 @@ using NetworkDynamics: ResolutionRule, resolve_rules, has_obsrules, get_obsrules
                        _get_component_observed
 using ModelingToolkitBase
 using ModelingToolkitBase: t_nounits as t, D_nounits as Dt
-using SciCompDSL
 using Test
 
 # The `:derived` half of the resolution graph, built from a component's symbolic equations at
@@ -14,18 +13,18 @@ using Test
 # One bus carrying every shape the translation has to tell apart: an identity alias, a
 # sign-flipped relation, a chain of them, a genuinely algebraic observable, a multi-root one,
 # one that depends explicitly on time, and a constant one.
-@mtkmodel ObsRuleBus begin
-    @variables begin
+@component function ObsRuleBus(; name, defaults...)
+    vars = @variables begin
         u_r(t) = 1.0
         u_i(t) = 0.0
         term_u_r(t); θ(t); scaled(t); nl(t); Vmeas(t); summed(t); timed(t); konst(t)
         i_r(t), [input=true]
         P(t), [output=true]
     end
-    @parameters begin
+    params = @parameters begin
         Vset = 1.0
     end
-    @equations begin
+    eqs = [
         Dt(u_r) ~ -u_r + i_r
         Dt(u_i) ~ -u_i
         term_u_r ~ u_r              # identity alias: one variable, no rule
@@ -37,7 +36,9 @@ using Test
         timed ~ u_r * t             # explicitly time dependent
         konst ~ 42.0                # no inputs
         P ~ u_r + nl                # the output equation
-    end
+    ]
+    sys = System(eqs, t, vars, params; name)
+    set_mtk_defaults(sys, defaults)
 end
 @named _orb = ObsRuleBus()
 VM = VertexModel(_orb, [:i_r], [:P])
@@ -120,18 +121,20 @@ end
 
 # The case the whole design exists for: the output is a scaled alias of an observable, and which
 # end determines the other depends on the query. Keeping both directions answers both queries.
-@mtkmodel InvBus begin
-    @variables begin
+@component function InvBus(; name, defaults...)
+    vars = @variables begin
         x(t) = 1.0
         y(t)
         u(t), [input=true]
         o(t), [output=true]
     end
-    @equations begin
+    eqs = [
         Dt(x) ~ -x + u
         y ~ x^2
         o ~ -y
-    end
+    ]
+    sys = System(eqs, t, vars, []; name)
+    set_mtk_defaults(sys, defaults)
 end
 @named _ib = InvBus()
 IVM = VertexModel(_ib, [:u], [:o])

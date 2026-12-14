@@ -7,7 +7,6 @@ using LinearAlgebra
 using Graphs
 using Chairmarks: @b
 using Test
-using SciCompDSL
 using ForwardDiff: ForwardDiff
 using StableRNGs: StableRNG
 using Symbolics: Symbolics
@@ -59,27 +58,30 @@ end
 end
 
 
-@mtkmodel Bus begin
-    @variables begin
+@component function Bus(; name)
+    vars = @variables begin
         θ(t), [description = "voltage angle", output=true]
         P(t), [description = "Electical Powerflow into Network", input=true]
     end
+    System(Equation[], t, vars, []; name)
 end;
 
-@mtkmodel SwingNode begin
-    @extend Bus()
-    @variables begin
+@component function SwingNode(; name)
+    base = Bus(; name)
+    @unpack θ, P = base
+    vars = @variables begin
         ω(t) = 0.0, [description = "Rotor frequency"]
     end
-    @parameters begin
+    params = @parameters begin
         M = 1, [guess=0.1, description = "Inertia"]
         D = 0.1, [guess=0.1, description = "Damping"]
         Pmech, [description = "Mechanical Power"]
     end
-    @equations begin
+    eqs = [
         Dt(θ) ~ ω
         Dt(ω) ~ 1/M * (Pmech - D*ω + P)
-    end
+    ]
+    extend(System(eqs, t, vars, params; name), base)
 end;
 
 @named swing = SwingNode()
@@ -90,27 +92,30 @@ data = NetworkDynamics.rand_inputs_fg(v)
 b = @b $(NetworkDynamics.compfg(v))($data...)
 @test b.allocs == 0
 
-@mtkmodel Line begin
-    @variables begin
+@component function Line(; name)
+    vars = @variables begin
         srcθ(t), [description = "voltage angle at src end", input=true]
         srcP(t), [description = "flow towards not at src end", output=true]
         dstθ(t), [description = "voltage angle at dst end", input=true]
         dstP(t), [description = "flow towards not at dst end", output=true]
     end
+    System(Equation[], t, vars, []; name)
 end
-@mtkmodel StaticPowerLine begin
-    @extend Line()
-    @parameters begin
+@component function StaticPowerLine(; name)
+    base = Line(; name)
+    @unpack srcθ, srcP, dstθ, dstP = base
+    params = @parameters begin
         K = 100.0, [description = "Line conductance"]
     end
-    @variables begin
+    vars = @variables begin
        Δθ(t)
     end
-    @equations begin
+    eqs = [
         Δθ ~ dstθ - srcθ
         srcP ~ -K*sin(Δθ)
         dstP ~ -srcP
-    end
+    ]
+    extend(System(eqs, t, vars, params; name), base)
 end
 @named line = StaticPowerLine()
 e = EdgeModel(line, [:srcθ], [:dstθ], [:srcP], [:dstP])
@@ -141,46 +146,49 @@ sol = solve(prob, Tsit5())
 ####
 #### dq model
 ####
-@mtkmodel DQBus begin
-    @variables begin
+@component function DQBus(; name)
+    vars = @variables begin
         u_r(t), [description = "d-voltage", output=true]
         u_i(t), [description = "q-voltage", output=true]
         i_r(t), [description = "d-current", input=true]
         i_i(t), [description = "d-current", input=true]
     end
+    System(Equation[], t, vars, []; name)
 end
 
 rotm(θ) = [cos(θ) -sin(θ); sin(θ) cos(θ)]
 
 
-@mtkmodel DQSwing begin
-    @extend DQBus()
-    @variables begin
+@component function DQSwing(; name)
+    base = DQBus(; name)
+    @unpack u_r, u_i, i_r, i_i = base
+    vars = @variables begin
         ω(t) = 0.0, [description = "Rotor frequency"]
         θ(t) = 0.0, [description = "Rotor angle"]
         Pel(t), [description = "Electrical Power"]
     end
-    @parameters begin
+    params = @parameters begin
         M = 1, [description = "Inertia"]
         D = 0.1, [description = "Damping"]
         Pmech, [description = "Mechanical Power"]
         V = 1.0, [description = "Voltage magnitude"]
     end
-    @equations begin
+    eqs = [
         Dt(θ) ~ ω
         Pel ~ real((u_r + im*u_i) * (i_r - im*i_i))
         Dt(ω) ~ 1/M * (Pmech - D*ω + Pel)
         u_r ~ V*cos(θ)
         u_i ~ V*sin(θ)
-    end
+    ]
+    extend(System(eqs, t, vars, params; name), base)
 end
 
 @named dqswing = DQSwing()
 v = VertexModel(dqswing, [:i_r, :i_i], [:u_r, :u_i])
 @test v.mass_matrix == Diagonal([1,1])
 
-@mtkmodel DQLine begin
-    @variables begin
+@component function DQLine(; name)
+    vars = @variables begin
         src_u_r(t), [description = "src d-voltage", input=false]
         src_u_i(t), [description = "src q-voltage", input=false]
         dst_u_r(t), [description = "dst d-voltage", input=false]
@@ -190,93 +198,99 @@ v = VertexModel(dqswing, [:i_r, :i_i], [:u_r, :u_i])
         dst_i_r(t), [description = "dst d-current", output=true]
         dst_i_i(t), [description = "dst d-current", output=true]
     end
+    System(Equation[], t, vars, []; name)
 end
 
-@mtkmodel DQYLine begin
-    @extend DQLine()
-    @parameters begin
+@component function DQYLine(; name)
+    base = DQLine(; name)
+    @unpack src_u_r, src_u_i, dst_u_r, dst_u_i, dst_i_r, dst_i_i = base
+    params = @parameters begin
         Y_r, [description = "Real part of admittance"]
         Y_i, [description = "Imaginary part of admittance"]
     end
-    @equations begin
+    eqs = [
         icomplex ~ (Y_r + im*Y_i) * (dst_u_r + im*dst_u_i - src_u_r - im*src_u_i)
         dst_i_r ~ real(icomplex)
         dst_i_i ~ imag(icomplex)
-    end
+    ]
+    extend(System(eqs, t, [], params; name), base)
 end
 
-@mtkmodel DQPiLine begin
-    @extend DQLine()
-    @parameters begin
+@component function DQPiLine(; name)
+    base = DQLine(; name)
+    @unpack src_u_r, src_u_i, dst_u_r, dst_u_i, src_i_r, src_i_i, dst_i_r, dst_i_i = base
+    params = @parameters begin
         R = 1.0, [description = "Resistance"]
         X = 1.0, [description = "Reactance"]
         src_B = 0.0, [description = "Shunt susceptance at src end"]
         dst_B = 0.0, [description = "Shunt susceptance at dst end"]
     end
-    @equations begin
+    eqs = [
         src_i_r ~ -real(-(src_u_r + im*src_u_i - dst_u_r - im*dst_u_i)/(R + im*X) - (im*src_B)*(src_u_r + im*src_u_i))
         src_i_i ~ -imag(-(src_u_r + im*src_u_i - dst_u_r - im*dst_u_i)/(R + im*X) - (im*src_B)*(src_u_r + im*src_u_i))
         dst_i_r ~ -real(+(src_u_r + im*src_u_i - dst_u_r - im*dst_u_i)/(R + im*X) - (im*dst_B)*(dst_u_r + im*dst_u_i))
         dst_i_i ~ -imag(+(src_u_r + im*src_u_i - dst_u_r - im*dst_u_i)/(R + im*X) - (im*dst_B)*(dst_u_r + im*dst_u_i))
-    end
+    ]
+    extend(System(eqs, t, [], params; name), base)
 end
 
 @named piline = DQPiLine()
 l = EdgeModel(piline, [:src_u_r, :src_u_i], [:dst_u_r, :dst_u_i], [:src_i_r, :src_i_i], [:dst_i_r, :dst_i_i])
 
 ## test nested model
-@mtkmodel Shaft begin
-    @variables begin
+@component function Shaft(; name)
+    vars = @variables begin
         θ(t), [description = "Shaft angle"]
         ω(t), [description = "Shaft speed"]
         Pmech(t), [description = "Mechanical Power"]
         Pel(t), [description = "Electrical Power"]
     end
-    @parameters begin
+    params = @parameters begin
         M = 1, [description = "Inertia"]
         D = 0.1, [description = "Friction Damping"]
     end
-    @equations begin
+    eqs = [
         Dt(θ) ~ ω
         Dt(ω) ~ 1/M * (Pmech - D*ω + Pel)
-    end
+    ]
+    System(eqs, t, vars, params; name)
 end
 
-@mtkmodel Gov begin
-    @variables begin
+@component function Gov(; name)
+    vars = @variables begin
         Pmech(t), [description = "Mechanical Power"]
         ω_meas(t),[description = "Measured Rotor Frequency"]
     end
-    @parameters begin
+    params = @parameters begin
         D = 0.1, [description = "Governor Droop"]
         Pref = 1.0, [description = "Reference Power"]
     end
-    @equations begin
+    eqs = [
         Pmech ~ Pref - D*ω_meas
-    end
+    ]
+    System(eqs, t, vars, params; name)
 end
 
-@mtkmodel NestedSwing begin
-    @components begin
-        shaft = Shaft()
-        gov = Gov()
-    end
-    @variables begin
+@component function NestedSwing(; name)
+    @named shaft = Shaft()
+    @named gov = Gov()
+    vars = @variables begin
         u_r(t), [description = "d-voltage", output=true]
         u_i(t), [description = "q-voltage", output=true]
         i_r(t), [description = "d-current", input=true]
         i_i(t), [description = "d-current", input=true]
     end
-    @parameters begin
+    params = @parameters begin
         V = 1.0, [description = "Voltage magnitude"]
     end
-    @equations begin
+    eqs = [
         shaft.Pel ~ real((u_r + im*u_i) * (i_r - im*i_i))
         gov.ω_meas ~ shaft.ω
         gov.Pmech ~ shaft.Pmech
         u_r ~ V*cos(shaft.θ)
         u_i ~ V*sin(shaft.θ)
-    end
+    ]
+    System(eqs, t, vars, params; name, systems=[shaft, gov])
 end
 
 @named nestedswing = NestedSwing()
@@ -289,29 +303,31 @@ b = @b $(NetworkDynamics.compfg(v))($data...)
 
 @testset "Test constants in MTK models" begin
     # from MTK@10 onwars, constants are just non-tunable parameters!
-    @mtkmodel DQSwing_Constants begin
-        @extend DQBus()
-        @variables begin
+    @component function DQSwing_Constants(; name)
+        base = DQBus(; name)
+        @unpack u_r, u_i, i_r, i_i = base
+        vars = @variables begin
             ω(t) = 0.0, [description = "Rotor frequency"]
             θ(t) = 0.0, [description = "Rotor angle"]
             Pel(t), [description = "Electrical Power"]
         end
-        @constants begin
+        consts = @constants begin
             V = 1, [description = "Voltage magnitude"]
             useless = 0
         end
-        @parameters begin
+        params = @parameters begin
             M = 1, [description = "Inertia"]
             D = 0.1, [description = "Damping"]
             Pmech, [description = "Mechanical Power"]
         end
-        @equations begin
+        eqs = [
             Dt(θ) ~ ω
             Dt(ω) ~ 1/M * (Pmech - D*ω + Pel)
             Pel ~ real((u_r + im*u_i) * (i_r - im*i_i)) + useless
             u_r ~ V*cos(θ)
             u_i ~ V*sin(θ)
-        end
+        ]
+        extend(System(eqs, t, vars, [params; consts]; name), base)
     end
     @named withconst = DQSwing_Constants()
     v = VertexModel(withconst, [:i_r, :i_i], [:u_r, :u_i])
@@ -324,31 +340,34 @@ b = @b $(NetworkDynamics.compfg(v))($data...)
 end
 
 # Recreate OpPoDyn's Terminal connector
-@connector Terminal begin
-    u_r(t), [description="d-voltage"]
-    u_i(t), [description="q-voltage"]
-    i_r(t), [guess=0, description="d-current", connect=Flow]
-    i_i(t), [guess=0, description="q-current", connect=Flow]
+@connector function Terminal(; name)
+    vars = @variables begin
+        u_r(t), [description="d-voltage"]
+        u_i(t), [description="q-voltage"]
+        i_r(t), [guess=0, description="d-current", connect=Flow]
+        i_i(t), [guess=0, description="q-current", connect=Flow]
+    end
+    System(Equation[], t, vars, []; name)
 end
 
 # Recreate OpPoDyn's PVConstraint model
-@mtkmodel PVConstraint begin
-    @components begin
-        terminal = Terminal()
-    end
-    @parameters begin
+@component function PVConstraint(; name, defaults...)
+    @named terminal = Terminal()
+    params = @parameters begin
         P
         V
     end
-    @equations begin
+    eqs = [
         P ~ terminal.u_r*terminal.i_r + terminal.u_i*terminal.i_i
         V^2 ~ terminal.u_r^2 + terminal.u_i^2
-    end
+    ]
+    sys = System(eqs, t, [], params; name, systems=[terminal])
+    set_mtk_defaults(sys, defaults)
 end
 
 # Recreate OpPoDyn's BusBase model
-@mtkmodel BusBase begin
-    @variables begin
+@component function BusBase(; name)
+    vars = @variables begin
         u_r(t)=1, [description="bus d-voltage", output=true]
         u_i(t)=0, [description="bus q-voltage", output=true]
         i_r(t), [description="bus d-current (flowing into bus)", input=true]
@@ -360,7 +379,7 @@ end
         i_mag(t), [description="bus current magnitude"]
         i_arg(t), [description="bus current argument"]
     end
-    @equations begin
+    eqs = [
         # Observed equations - flipped sign in P and Q, flow direction opposite to i
         P ~ u_r * (-i_r) + u_i * (-i_i)
         Q ~ u_i * (-i_r) - u_r * (-i_i)
@@ -368,22 +387,23 @@ end
         u_arg ~ atan(u_i, u_r)
         i_mag ~ sqrt(i_r^2 + i_i^2)
         i_arg ~ atan(i_i, i_r)
-    end
+    ]
+    System(eqs, t, vars, []; name)
 end
 
 @testset "Test transitive output->internal->state alias" begin
     # Recreate OpPoDyn's BusBar model
-    @mtkmodel BusBar begin
-        @extend BusBase()
-        @components begin
-            terminal = Terminal()
-        end
-        @equations begin
+    @component function BusBar(; name)
+        base = BusBase(; name)
+        @unpack u_r, u_i, i_r, i_i = base
+        @named terminal = Terminal()
+        eqs = [
             u_r ~ terminal.u_r
             u_i ~ terminal.u_i
             i_r ~ terminal.i_r
             i_i ~ terminal.i_i
-        end
+        ]
+        extend(System(eqs, t; name, systems=[terminal]), base)
     end
 
     @named pv = PVConstraint(; P=2, V=1)
@@ -394,65 +414,67 @@ end
     @test Set(vf.sym) == Set([:busbar₊u_r,:busbar₊u_i])
 end
 
-@mtkmodel GasNode begin
-    @variables begin
+@component function GasNode(; name)
+    vars = @variables begin
         p(t), [description="Pressure"] # node output
         q̃_nw(t), [description="aggregated flow from pipes into node"] # node input
         q̃_inj(t), [description="flow injected into the network"]
     end
-    @equations begin
+    eqs = [
         q̃_inj ~ -q̃_nw
-    end
+    ]
+    System(eqs, t, vars, []; name)
 end
-@mtkmodel StaticProsumerNode begin
-    @extend GasNode()
-    @parameters begin
+@component function StaticProsumerNode(; name)
+    base = GasNode(; name)
+    @unpack q̃_nw = base
+    params = @parameters begin
         q̃_prosumer, [description="flow injected by prosumer"]
     end
-    @equations begin
+    eqs = [
         -q̃_nw ~ q̃_prosumer
-    end
+    ]
+    extend(System(eqs, t, [], params; name), base)
 end
-@mtkmodel Wrapper begin
-    @components begin
-        prosumer = StaticProsumerNode()
-    end
-    @variables begin
+@component function Wrapper(; name)
+    @named prosumer = StaticProsumerNode()
+    vars = @variables begin
         p(t), [description="Pressure at prosumer"]
         q̃_nw(t), [description="aggregated flow from pipes into node"] # node input
     end
-    @equations begin
+    eqs = [
         p ~ prosumer.p # connect the pressure output of the prosumer to the wrapper
         q̃_nw ~ prosumer.q̃_nw # connect the flow input of the prosumer to the wrapper
-    end
+    ]
+    System(eqs, t, vars, []; name, systems=[prosumer])
 end
-@mtkmodel WrapperFixed begin
-    @components begin
-        prosumer = StaticProsumerNode()
-    end
-    @variables begin
+@component function WrapperFixed(; name)
+    @named prosumer = StaticProsumerNode()
+    vars = @variables begin
         p(t), [description="Pressure at prosumer"]
         q̃_nw(t), [description="aggregated flow from pipes into node"] # node input
     end
-    @equations begin
+    eqs = [
         p ~ prosumer.p # connect the pressure output of the prosumer to the wrapper
         q̃_nw + implicit_output(p) ~ prosumer.q̃_nw # connect the flow input of the prosumer to the wrapper
-    end
+    ]
+    System(eqs, t, vars, []; name, systems=[prosumer])
 end
 @testset "Test transformation of implicit outputs" begin
     # test fully implicit outputs
-    @mtkmodel FullyImplicit begin
-        @variables begin
+    @component function FullyImplicit(; name)
+        vars = @variables begin
             u(t), [description = "Input Variable", input=true]
             x(t), [description = "Explicit Variable"]
             y(t), [description = "Implicit Variable, present in equations"]
             z(t), [description = "fully implicit variable, not present but output", output=true]
         end
-        @equations begin
+        eqs = [
             Dt(x) ~ -x
             0 ~ sqrt(y+x)
             0 ~ u # implicitly forces z becaus u(z)
-        end
+        ]
+        System(eqs, t, vars, []; name)
     end
     @named fullyimplicit = FullyImplicit()
     # @test_throws r"outputs .* do not appear in the equations" VertexModel(fullyimplicit, [:u], [:z])
@@ -460,7 +482,7 @@ end
     # works when we assume io coupling
     VertexModel(fullyimplicit, [:u], [:z]; assume_io_coupling=true)
     # from init_tutorial
-    # dependent MTKModels need to be defined at top level, so they are in front of the testset
+    # the dependent components are defined in front of the testset
     @named prosumer = StaticProsumerNode() # consumer
     VertexModel(prosumer, [:q̃_nw], [:p])
     @named prosumer_wrapped = Wrapper()
@@ -471,26 +493,23 @@ end
 end
 
 @testset "Error on vector variables" begin
-    @mtkmodel VectorModel begin
-        @variables begin
-            # out(t)[1:2]
-            out(t)[1:2]
-        end
-        @parameters begin
-            A[1:2], [description = "vector parameter"]
-        end
-        @equations begin
+    @component function VectorModel(; name, scalarize=false)
+        @variables out(t)[1:2]
+        @parameters A[1:2], [description = "vector parameter"]
+        eqs = [
             out[1] ~ A[1] + A[2]
             out[2] ~ A[1] - A[2]
+        ]
+        if scalarize
+            System(eqs, t, collect(out), collect(A); name)
+        else
+            System(eqs, t, [out], [A]; name)
         end
     end
     @named vectormodel = VectorModel()
-    @test_logs (:warn, r"does not support vector-variables .* A\[1\], A\[2\], \(out\(t\)\)\[1\], \(out\(t\)\)\[2\]") begin
-        try
-            VertexModel(vectormodel, [\], [:out])
-        catch
-        end
-    end
+    @test_throws r"does not support vector variables .* A, out\(t\)" VertexModel(vectormodel, [], [:out])
+    @named scalarized = VectorModel(scalarize=true)
+    @test_throws r"does not support vector variables .* A\[1\], A\[2\], \(out\(t\)\)\[1\], \(out\(t\)\)\[2\]" VertexModel(scalarized, [], [:out])
 end
 
 ####
@@ -570,40 +589,33 @@ postprocessing_called = Any[]
 function sub1_postproc(cf, namespace)
     push!(postprocessing_called, (:sub1, cf, namespace))
 end
-@mtkmodel SubModel1 begin
-    @metadata begin
-        ComponentPostprocessing = sub1_postproc
-    end
+@component function SubModel1(; name)
+    sys = System(Equation[], t; name)
+    setmetadata(sys, ComponentPostprocessing, sub1_postproc)
 end
 function sub2_postproc(cf, namespace)
     push!(postprocessing_called, (:sub2, cf, namespace))
 end
-@mtkmodel SubModel2 begin
-    @components begin
-        sub1_in_sub2 = SubModel1()
-    end
-    @metadata begin
-        ComponentPostprocessing = sub2_postproc
-    end
+@component function SubModel2(; name)
+    @named sub1_in_sub2 = SubModel1()
+    sys = System(Equation[], t; name, systems=[sub1_in_sub2])
+    setmetadata(sys, ComponentPostprocessing, sub2_postproc)
 end
 function toplevel_postproc(cf, namespace)
     push!(postprocessing_called, (:toplevel, cf, namespace))
 end
-@mtkmodel Toplevel begin
-    @components begin
-        sub1 = SubModel1()
-        sub2 = SubModel2()
-    end
-    @metadata begin
-        ComponentPostprocessing = toplevel_postproc
-    end
-    @variables begin
+@component function Toplevel(; name)
+    @named sub1 = SubModel1()
+    @named sub2 = SubModel2()
+    vars = @variables begin
         in(t)
         out(t)
     end
-    @equations begin
+    eqs = [
         Dt(out) ~ in
-    end
+    ]
+    sys = System(eqs, t, vars, []; name, systems=[sub1, sub2])
+    setmetadata(sys, ComponentPostprocessing, toplevel_postproc)
 end
 
 @testset "test in submodel" begin
@@ -617,8 +629,8 @@ end
 end
 
 @testset "test assume_io_coupling=true" begin
-    @mtkmodel GridFollowingInverter begin
-        @parameters begin
+    @component function GridFollowingInverter(; name)
+        params = @parameters begin
             w_cu
             omega_ini
             Kp_omega
@@ -634,7 +646,7 @@ end
             KpQ
             KiQ
         end
-        @variables begin
+        vars = @variables begin
             θ(t)
             z_omega(t)
             u_fil_d(t)
@@ -656,12 +668,10 @@ end
             i_r(t)
             i_i(t)
         end
-        begin
-            T_to_loc(α)  = [ cos(α)   sin(α);
-                            -sin(α)   cos(α) ]
-            T_to_glob(α) = T_to_loc(-α)
-        end
-        @equations begin
+        T_to_loc(α)  = [ cos(α)   sin(α);
+                        -sin(α)   cos(α) ]
+        T_to_glob(α) = T_to_loc(-α)
+        eqs = [
             # voltage to dq
             [V_d, V_q] .~ T_to_loc(θ) * [u_r, u_i]
 
@@ -696,7 +706,8 @@ end
 
             # angle integration
             Dt(θ) ~ ω_meas
-        end
+        ]
+        System(eqs, t, vars, params; name)
     end
 
     @named inverter = GridFollowingInverter()
@@ -1459,26 +1470,26 @@ end
 end
 
 @testset "Output defined by parameter (NWTerminal regression)" begin
-    @mtkmodel NWTerminal begin
-        @variables begin
+    @component function NWTerminal(; name)
+        vars = @variables begin
             v(t), [description="Voltage at node"]
             i(t), [description="Current flowing into node"]
         end
+        System(Equation[], t, vars, []; name)
     end
-    @mtkmodel VoltageSource begin
-        @components begin
-            p = NWTerminal()
-        end
-        @parameters begin
+    @component function VoltageSource(; name)
+        @named p = NWTerminal()
+        params = @parameters begin
             V = 1.0
         end
-        @variables begin
+        vars = @variables begin
             i(t), [description="produced current"]
         end
-        @equations begin
+        eqs = [
             i ~ -p.i
             p.v ~ V
-        end
+        ]
+        System(eqs, t, vars, params; name, systems=[p])
     end
     @named vs = VoltageSource()
     # p₊v ~ V (output defined by parameter) must not be treated as an alias
@@ -2167,18 +2178,19 @@ end
 @testset "bound parameters become observed" begin
     # in MTK11, bound parameters (functions of other parameters only) become observed (no parameter anymore)
     # this i helpful because we can actually "assign" parameter equivalents across models
-    @mtkmodel BoundParamNode begin
-        @variables begin
+    @component function BoundParamNode(; name)
+        vars = @variables begin
             u(t), [description = "input"]
             x(t) = 0.0, [description = "state"]
         end
-        @parameters begin
+        params = @parameters begin
             S_b = 100.0, [description = "system base power"]
             Sn  = S_b,   [description = "machine nominal power (bound to S_b)"]
         end
-        @equations begin
+        eqs = [
             Dt(x) ~ u / Sn - x   # Sn must survive as a real parameter
-        end
+        ]
+        System(eqs, t, vars, params; name)
     end
     @named node = BoundParamNode()
     vm = VertexModel(node, [:u], [:x])
@@ -2188,14 +2200,15 @@ end
 end
 
 @testset "mtkcompile=true without ModelingToolkit errors" begin
-    @mtkmodel MTKCompileNode begin
-        @variables begin
+    @component function MTKCompileNode(; name)
+        vars = @variables begin
             u(t)
             x(t) = 0.0
         end
-        @equations begin
+        eqs = [
             Dt(x) ~ u - x
-        end
+        ]
+        System(eqs, t, vars, []; name)
     end
     @named node = MTKCompileNode()
     # the test env only has ModelingToolkitBase, its `mtkcompile` is a stub
@@ -2223,23 +2236,24 @@ end
 
     # Variant A: pre-aliased (filter_x used directly in both equations)
     # After flattening this gives two Dt(filter_x) equations and no eq for lead_out.
-    @mtkmodel FilterLeadNode_A begin
-        @variables begin
+    @component function FilterLeadNode_A(; name)
+        vars = @variables begin
             filter_x(t) = 0.0, [description="filter state"]
             lead_out(t),       [description="lead output"]
             u(t), [description="output signal", output=true]
             P(t), [description="input signal", input=true]
         end
-        @parameters begin
+        params = @parameters begin
             T_f = 1.0, [description="filter time constant"]
             T_l = 1.0, [description="lead time constant"]
             K_l = 2.0, [description="lead gain"]
         end
-        @equations begin
+        eqs = [
             Dt(filter_x) ~ (P - filter_x) / T_f
             T_l * Dt(filter_x) ~ K_l * lead_out - filter_x
             u ~ lead_out
-        end
+        ]
+        System(eqs, t, vars, params; name)
     end
     @named node_a = FilterLeadNode_A()
     v = VertexModel(node_a, [:P], [:u]; verbose=false)
@@ -2252,8 +2266,8 @@ end
     # filter_out and lead_in are distinct variables connected by an alias equation.
     # filter_x has one diff eq, lead_in has another, and filter_out ~ lead_in ties them.
     # After alias resolution, the lead's diff eq should become algebraic in lead_out.
-    @mtkmodel FilterLeadNode_B begin
-        @variables begin
+    @component function FilterLeadNode_B(; name)
+        vars = @variables begin
             filter_x(t) = 0.0, [description="filter state"]
             filter_out(t),     [description="filter output = filter_x"]
             lead_in(t),        [description="lead input, aliased to filter_out"]
@@ -2261,12 +2275,12 @@ end
             u(t), [description="output signal", output=true]
             P(t), [description="input signal", input=true]
         end
-        @parameters begin
+        params = @parameters begin
             T_f = 1.0, [description="filter time constant"]
             T_l = 1.0, [description="lead time constant"]
             K_l = 2.0, [description="lead gain"]
         end
-        @equations begin
+        eqs = [
             # Filter block (SimpleLag flattened)
             Dt(filter_x) ~ (P - filter_x) / T_f
             filter_out ~ filter_x
@@ -2276,7 +2290,8 @@ end
             lead_in ~ filter_out
             # Network output
             u ~ lead_out
-        end
+        ]
+        System(eqs, t, vars, params; name)
     end
     @named node_b = FilterLeadNode_B()
     v = VertexModel(node_b, [:P], [:u], verbose=false)
@@ -2418,8 +2433,8 @@ end
 end
 
 @testset "Test pre alias reduction to avoid large algebraic cycles over trivial equations" begin
-    @mtkmodel SauerPaiMachine begin
-        @parameters begin
+    @component function SauerPaiMachine(; name, defaults...)
+        params = @parameters begin
             R_s=0, [description="stator resistance"]
             X_d=2.0, [description="d-axis synchronous reactance"]
             X_q=2.0, [description="q-axis synchronous reactance"]
@@ -2444,7 +2459,7 @@ end
             vf, [guess=1, bounds=(0,Inf), description="field voltage"]
             τ_m, [guess=1, bounds=(0, Inf), description="mechanical torque"]
         end
-        @variables begin
+        vars = @variables begin
             # inputs
             u_r(t)=1, [description="bus d-voltage", output=true]
             u_i(t)=0, [description="bus q-voltage", output=true]
@@ -2466,17 +2481,15 @@ end
             i_mag(t), [description="terminal current magnitude"]
             i_arg(t), [description="terminal current angle"]
         end
-        begin
-            γ_d1 = (X″_d - X_ls)/(X′_d - X_ls)
-            γ_q1 = (X″_q - X_ls)/(X′_q - X_ls)
-            γ_d2 = (X′_d-X″_d)/(X′_d-X_ls)^2 # ~ (1 - γ_d1)/(X′_d - X_ls)
-            γ_q2 = (X′_q-X″_q)/(X′_q-X_ls)^2 # ~ (1 - γ_q1)/(X′_q - X_ls)
-            T_to_loc(α)  = [ sin(α) -cos(α);
-                            cos(α)  sin(α)]
-            T_to_glob(α) = [ sin(α)  cos(α);
-                            -cos(α)  sin(α)]
-        end
-        @equations begin
+        γ_d1 = (X″_d - X_ls)/(X′_d - X_ls)
+        γ_q1 = (X″_q - X_ls)/(X′_q - X_ls)
+        γ_d2 = (X′_d-X″_d)/(X′_d-X_ls)^2 # ~ (1 - γ_d1)/(X′_d - X_ls)
+        γ_q2 = (X′_q-X″_q)/(X′_q-X_ls)^2 # ~ (1 - γ_q1)/(X′_q - X_ls)
+        T_to_loc(α)  = [ sin(α) -cos(α);
+                        cos(α)  sin(α)]
+        T_to_glob(α) = [ sin(α)  cos(α);
+                        -cos(α)  sin(α)]
+        eqs = [
             [u_r, u_i] .~ T_to_glob(δ)*[V_d, V_q] * (Vn/V_b)
             [I_d, I_q] .~ -T_to_loc(δ)*[i_r, i_i] * ((S_b/V_b)/(Sn/Vn))
 
@@ -2495,7 +2508,9 @@ end
             ψ_q ~ -X″_q*I_q - γ_q1*E′_d + (1-γ_q1)*ψ″_q
             i_mag ~ i_r^2 + i_i^2
             i_arg ~ atan(i_i, i_r)
-        end
+        ]
+        sys = System(eqs, t, vars, params; name)
+        set_mtk_defaults(sys, defaults)
     end
 
     @variables u_r(t) u_i(t) u_r_inter(t) u_i_inter(t)
@@ -2605,8 +2620,8 @@ end
     # The map holds the clusters `pick_best_alias_names` consolidated: several names for one
     # variable. Everything the model merely *relates* stays out of it.
     @testset "map from pick_best_alias_names" begin
-        @mtkmodel AliasTestBus begin
-            @variables begin
+        @component function AliasTestBus(; name)
+            vars = @variables begin
                 u_r(t) = 1.0
                 term_u_r(t)     # a second name for the state
                 meas_u_r(t)     # a third, one hop further out
@@ -2616,10 +2631,10 @@ end
                 i_r(t), [input=true]
                 P(t), [output=true]
             end
-            @parameters begin
+            params = @parameters begin
                 Vset = 1.0
             end
-            @equations begin
+            eqs = [
                 Dt(u_r) ~ -u_r + i_r
                 term_u_r ~ u_r  # identity alias
                 meas_u_r ~ term_u_r
@@ -2627,7 +2642,8 @@ end
                 nl ~ u_r^2      # not an alias either
                 Vmeas ~ Vset    # a parameter defines an observable, it does not alias it
                 P ~ u_r + nl
-            end
+            ]
+            System(eqs, t, vars, params; name)
         end
         @named atb = AliasTestBus()
         vm = VertexModel(atb, [:i_r], [:P])
@@ -2662,19 +2678,20 @@ end
 end
 
 @testset "integer powers are generated as products" begin
-    @mtkmodel PowVertex begin
-        @variables begin
+    @component function PowVertex(; name)
+        vars = @variables begin
             x(t) = 1.0
             i(t), [input=true]
             o(t), [output=true]
         end
-        @parameters begin
+        params = @parameters begin
             a = 2.0
         end
-        @equations begin
+        eqs = [
             Dt(x) ~ -a*x^2 + i^3
             o ~ x^2 - 1/x^2 + x^2.5
-        end
+        ]
+        System(eqs, t, vars, params; name)
     end
     @named powvertex = PowVertex()
     vm = VertexModel(powvertex, [:i], [:o])
@@ -2712,17 +2729,18 @@ end
     end
 
     # the obsf has no CSE, so a power of a compound base must not repeat the base
-    @mtkmodel ObsPowVertex begin
-        @variables begin
+    @component function ObsPowVertex(; name)
+        vars = @variables begin
             x(t) = 1.0
             o(t), [output=true]
             p(t)
         end
-        @equations begin
+        eqs = [
             Dt(x) ~ -x
             o ~ x
             p ~ (sin(x) + cos(x))^8
-        end
+        ]
+        System(eqs, t, vars, []; name)
     end
     @named obspowvertex = ObsPowVertex()
     vm = VertexModel(obspowvertex, [], [:o])
@@ -2745,17 +2763,18 @@ Symbolics.@register_symbolic strict_sqrt(x)
     _ifwithsin(ex) = Meta.isexpr(ex, :if) && _has(_callsin, ex)
 
     # `y` is only needed in one arm, so `sin` is only computed there
-    @mtkmodel SinkOne begin
-        @variables begin
+    @component function SinkOne(; name)
+        vars = @variables begin
             x(t) = 1.0
             y(t)
             o(t), [output=true]
         end
-        @equations begin
+        eqs = [
             Dt(x) ~ -x
             y ~ sin(x)
             o ~ ifelse(x > 0, y, 0.0)
-        end
+        ]
+        System(eqs, t, vars, []; name)
     end
     @named sinkone = SinkOne()
     vm = VertexModel(sinkone, [], [:o])
@@ -2767,19 +2786,20 @@ Symbolics.@register_symbolic strict_sqrt(x)
     end
 
     # `y` is also an output, so it has to stay outside of the arm
-    @mtkmodel SinkTwo begin
-        @variables begin
+    @component function SinkTwo(; name)
+        vars = @variables begin
             x(t) = 1.0
             y(t)
             o1(t), [output=true]
             o2(t), [output=true]
         end
-        @equations begin
+        eqs = [
             Dt(x) ~ -x
             y ~ sin(x)
             o1 ~ y
             o2 ~ ifelse(x > 0, y, 0.0)
-        end
+        ]
+        System(eqs, t, vars, []; name)
     end
     @named sinktwo = SinkTwo()
     vm = VertexModel(sinktwo, [], [:o1, :o2])
@@ -2791,16 +2811,17 @@ Symbolics.@register_symbolic strict_sqrt(x)
 
     # plain `ifelse` may evaluate both arms, `ifelse_branching` only the taken one, even though
     # `strict_sqrt(x)` is shared by two conditionals
-    @mtkmodel BranchVertex begin
-        @variables begin
+    @component function BranchVertex(; name)
+        vars = @variables begin
             x(t) = 1.0
             o(t), [output=true]
         end
-        @equations begin
+        eqs = [
             Dt(x) ~ -x
             o ~ Symbolics.ifelse_branching(x > 0, strict_sqrt(x), 0.0) +
                 Symbolics.ifelse_branching(x > 0, 2strict_sqrt(x), 0.0)
-        end
+        ]
+        System(eqs, t, vars, []; name)
     end
     @named branchvertex = BranchVertex()
     vm = VertexModel(branchvertex, [], [:o])
@@ -2843,17 +2864,18 @@ end
     _unwrap(f) = f
 
     # an output which another output reads used to be assigned twice
-    @mtkmodel OutReadsOut begin
-        @variables begin
+    @component function OutReadsOut(; name)
+        vars = @variables begin
             x(t) = 1.0
             o1(t), [output=true]
             o2(t), [output=true]
         end
-        @equations begin
+        eqs = [
             Dt(x) ~ -x
             o1 ~ sin(x)
             o2 ~ ifelse(x > 0, 2o1, 0.0)
-        end
+        ]
+        System(eqs, t, vars, []; name)
     end
     @named outreadsout = OutReadsOut()
 

@@ -60,7 +60,6 @@ fundamental building blocks.
 using NetworkDynamics
 using ModelingToolkitBase
 using ModelingToolkitBase: t_nounits as t, D_nounits as D
-using SciCompDSL
 using OrdinaryDiffEqTsit5
 using CairoMakie
 ```
@@ -68,11 +67,13 @@ using CairoMakie
 All our components have "terminals", which have a voltage and current. We don't use the `@connector` from MTK here because our pins mark the interface towards the network and do not follow the MTK connector semantics.
 
 ```@example mtk
-@mtkmodel NWTerminal begin
-    @variables begin
+@component function NWTerminal(; name, defaults...)
+    vars = @variables begin
         v(t), [description="Voltage at node"]
         i(t), [description="Current flowing into node"]
     end
+    sys = System(Equation[], t, vars, []; name)
+    set_mtk_defaults(sys, defaults)
 end
 nothing #hide
 ```
@@ -84,20 +85,20 @@ be available for plotting through the [Observables](@ref) mechanism.
 The `VertexModel` can be generated from a `System` by providing names of the input and output states:
 
 ```@example mtk
-@mtkmodel VoltageSource begin
-    @components begin
-       p = NWTerminal()
-    end
-    @parameters begin
+@component function VoltageSource(; name, defaults...)
+    @named p = NWTerminal()
+    params = @parameters begin
         V = 1.0
     end
-    @variables begin
+    vars = @variables begin
         i(t), [description="produced current by ideal voltage source (observable)"]
     end
-    @equations begin
+    eqs = [
         i ~ -p.i
         p.v ~ V
-    end
+    ]
+    sys = System(eqs, t, vars, params; name, systems=[p])
+    set_mtk_defaults(sys, defaults)
 end
 @named vs = VoltageSource()
 vs_vertex = VertexModel(vs, [:p₊i], [:p₊v]; vidx=1)
@@ -107,16 +108,16 @@ A capacitor is a slightly more complicated model. Its voltage is defined as a di
 equation based on the inflowing current.
 
 ```@example mtk
-@mtkmodel Capacitor begin
-    @components begin
-        p = NWTerminal(;v=0)
-    end
-    @parameters begin
+@component function Capacitor(; name, defaults...)
+    @named p = NWTerminal(; v=0)
+    params = @parameters begin
         C = 1.0
     end
-    @equations begin
+    eqs = [
         D(p.v) ~ p.i / C
-    end
+    ]
+    sys = System(eqs, t, [], params; name, systems=[p])
+    set_mtk_defaults(sys, defaults)
 end
 @named cap = Capacitor()
 cap_vertex = VertexModel(cap, [:p₊i], [:p₊v], vidx=2)
@@ -126,18 +127,18 @@ For the resistor we need two pins, one for the `src` and one for the `dst` side.
 The equations are straightforward.
 
 ```@example mtk
-@mtkmodel Resistor begin
-    @components begin
-        src = NWTerminal()
-        dst = NWTerminal()
-    end
-    @parameters begin
+@component function Resistor(; name, defaults...)
+    @named src = NWTerminal()
+    @named dst = NWTerminal()
+    params = @parameters begin
         R = 1.0
     end
-    @equations begin
+    eqs = [
         dst.i ~ (src.v - dst.v)/R
         src.i ~ -dst.i
-    end
+    ]
+    sys = System(eqs, t, [], params; name, systems=[src, dst])
+    set_mtk_defaults(sys, defaults)
 end
 @named resistor = Resistor()
 resistor_edge = EdgeModel(resistor, [:src₊v], [:dst₊v], [:src₊i], [:dst₊i]; src=:vs, dst=:cap)
@@ -224,14 +225,16 @@ Consider a "Kirchhoff Node" between multiple resistors:
 
 We can model this type of node like this:
 ```@example mtk
-@mtkmodel KirchhoffNode begin
-    @variables begin
+@component function KirchhoffNode(; name, defaults...)
+    vars = @variables begin
         v(t), [description="Node voltage", output=true]
         i_sum(t), [description="Sum of incoming currents", input=true]
     end
-    @equations begin
+    eqs = [
         0 ~ i_sum + implicit_output(v)  # Kirchhoff's current law
-    end
+    ]
+    sys = System(eqs, t, vars, []; name)
+    set_mtk_defaults(sys, defaults)
 end
 @named kirchhoff = KirchhoffNode()
 VertexModel(kirchhoff, [:i_sum], [:v])
@@ -276,38 +279,31 @@ To work around this shortcoming, ND.jl allows you to define postprocessing funct
 
 In our model, we add two "internal" parameters, to indicate if the system is in lower or upper saturation.
 Depending on the saturation state, the integrator is "disabled".
-The model definition looks like this. The important part is the `@metadata` block at the end.
+The model definition looks like this. The important part is the `setmetadata` call at the end.
 
 ```@example mtk
-function attach_limint_callback! end # function needs to exist before model
-@mtkmodel LimitedIntegrator begin
-    @structural_parameters begin
-        K # Gain
-        T # Time constant
-        outMin # Lower limit
-        outMax # Upper limit
-        guess=0
-    end
-    @parameters begin
+# K: gain, T: time constant, outMin/outMax: lower and upper limit
+@component function LimitedIntegrator(; name, K, T, outMin, outMax, guess=0, defaults...)
+    params = @parameters begin
         _callback_sat_max = 0
         _callback_sat_min = 0
     end
-    @variables begin
+    vars = @variables begin
         in(t), [description="Input signal", input=true]
         out(t), [guess=guess, description="limited integrator output state", output=true]
         min(t), [description="Lower limit"]
         max(t), [description="Upper limit"]
         forcing(t)
     end
-    @equations begin
+    eqs = [
         min ~ outMin
         max ~ outMax
         forcing ~ K*in
         T*D(out) ~ (1 - _callback_sat_max - _callback_sat_min) * forcing
-    end
-    @metadata begin
-        ComponentPostprocessing = attach_limint_callback!
-    end
+    ]
+    sys = System(eqs, t, vars, params; name)
+    sys = setmetadata(sys, ComponentPostprocessing, attach_limint_callback!)
+    set_mtk_defaults(sys, defaults)
 end
 nothing #hide
 ```
@@ -396,18 +392,18 @@ nothing #hide
 
 With the definition above, we can create a model which uses the limited integrator:
 ```@example mtk
-@mtkmodel ComponentWithLimInt begin
-    @components begin
-        int = LimitedIntegrator(K=1, T=1, outMin=-1, outMax=1)
-    end
-    @variables begin
+@component function ComponentWithLimInt(; name, defaults...)
+    @named int = LimitedIntegrator(K=1, T=1, outMin=-1, outMax=1)
+    vars = @variables begin
         out(t)
         in(t)
     end
-    @equations begin
+    eqs = [
         int.in ~ in
         out ~ int.out
-    end
+    ]
+    sys = System(eqs, t, vars, []; name, systems=[int])
+    set_mtk_defaults(sys, defaults)
 end
 
 @named testcomp = ComponentWithLimInt()

@@ -138,12 +138,11 @@ The style is sticky. Every call stores the style it uses in the component before
 Let's consider the following example of a Swing-equation generator model.
 ```@example compinit
 using NetworkDynamics
-using SciCompDSL
 using ModelingToolkitBase
 using ModelingToolkitBase: t_nounits as t, D_nounits as Dt
 
-@mtkmodel Swing begin
-    @variables begin
+@component function Swing(; name, defaults...)
+    vars = @variables begin
         u_r(t)=1, [description="bus d-voltage", output=true]
         u_i(t)=0.1, [description="bus q-voltage", output=true]
         i_r(t)=1, [description="bus d-current (flowing into bus)", input=true]
@@ -152,20 +151,22 @@ using ModelingToolkitBase: t_nounits as t, D_nounits as Dt
         θ(t), [guess=0.0, description="Rotor angle"]
         Pel(t), [guess=1, description="Electrical Power injected into the grid"]
     end
-    @parameters begin
+    params = @parameters begin
         M=0.005, [description="Inertia"]
         D=0.1, [description="Damping"]
         V, [guess=1.0, description="Voltage magnitude"]
         ω_ref=0, [description="Reference frequency"]
         Pm, [guess=0.1,description="Mechanical Power"]
     end
-    @equations begin
+    eqs = [
         Dt(θ) ~ ω - ω_ref
         Dt(ω) ~ 1/M * (Pm - D*ω - Pel)
         Pel ~ u_r*i_r + u_i*i_i
         u_r ~ V*cos(θ)
         u_i ~ V*sin(θ)
-    end
+    ]
+    sys = System(eqs, t, vars, params; name)
+    set_mtk_defaults(sys, defaults)
 end
 sys = Swing(name=:swing)
 vf = VertexModel(sys, [:i_r, :i_i], [:u_r, :u_i])
