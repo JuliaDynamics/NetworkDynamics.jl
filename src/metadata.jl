@@ -73,6 +73,7 @@ or for a symbol referenced by `sni` in a network.
 Throws an error if the symbol does not exist in the component model.
 """
 function get_metadata(c::ComponentModel, sym::Symbol, key::Symbol)
+    key === :init && _assert_no_snapshot_style(c)
     _assert_symbol_exists(c, sym)
     sym = _maybe_canonicalize_sym(c, sym, key)
     symmetadata(c)[sym][key]
@@ -106,9 +107,23 @@ If the pattern matches multiple symbols, an error is thrown. Use a more specific
 Throws an error if the symbol does not exist in the component model.
 """
 function set_metadata!(c::ComponentModel, sym::Symbol, key::Symbol, value)
+    key === :init && _assert_no_snapshot_style(c)
     _assert_symbol_exists(c, sym)
     sym = _maybe_canonicalize_sym(c, sym, key)
     d = get!(symmetadata(c), sym, Dict{Symbol,Any}())
+
+    # a default which differs from the snapshot's value changes the init problem
+    if key === :default
+        snapshot = init_snapshot(c)
+        if !isnothing(snapshot) && !isequal(get(snapshot, sym, nothing), value)
+            invalidate_snapshot!(c)
+        end
+    end
+    # default_from acts like an init formula, a new source changes the problem
+    if key === :default_from && !(haskey(d, key) && isequal(d[key], value))
+        invalidate_snapshot!(c)
+    end
+
     d[key] = value
 end
 function set_metadata!(c::ComponentModel, pattern::Union{String,Regex}, key::Symbol, value)
@@ -139,10 +154,13 @@ Returns `true` if the metadata existed and was removed, `false` otherwise.
 Throws an error if the symbol does not exist in the component model.
 """
 function delete_metadata!(c::ComponentModel, sym::Symbol, key::Symbol)
+    key === :init && _assert_no_snapshot_style(c)
     _assert_symbol_exists(c, sym)
     sym = _maybe_canonicalize_sym(c, sym, key)
     md = symmetadata(c)
     if haskey(md, sym) && haskey(md[sym], key)
+        # a removed default or source changes the init problem
+        key ∈ (:default, :default_from) && invalidate_snapshot!(c)
         delete!(md[sym], key)
         if isempty(md[sym])
             delete!(md, sym)
@@ -162,11 +180,103 @@ function _maybe_canonicalize_sym(c::ComponentModel, sym::Symbol, key::Symbol)
 end
 
 """
+    writeback_style(c::ComponentModel)
+
+The writeback style of `c`: `:traditional`, `:snapshot`, or `nothing` if it was neither
+declared with [`NetworkDynamics.set_writeback_style!`](@ref) nor initialized with [`initialize_component!`](@ref)
+yet. The style is sticky: a mutating init without `writeback` keyword uses it.
+
+A `:snapshot` style component stores its init result as one snapshot (see
+`init_snapshot`) and has no per-symbol `init` metadata, so the `*_init` accessors throw
+on it.
+"""
+writeback_style(c::ComponentModel) = get(metadata(c), :writeback, nothing)
+
+"""
+    set_writeback_style!(c::ComponentModel, style)
+
+Declare the writeback style of `c` (`:traditional` or `:snapshot`) before its first mutating init.
+
+Going `:snapshot` removes the per-symbol `init` metadata, going `:traditional` drops the init
+snapshot.
+"""
+function set_writeback_style!(c::ComponentModel, style)
+    if style ∉ (:traditional, :snapshot)
+        throw(ArgumentError("The writeback style has to be :traditional or :snapshot, got $(repr(style))."))
+    end
+    if style === :snapshot
+        # a snapshot style component holds no per-symbol init values
+        for smd in values(symmetadata(c))
+            delete!(smd, :init)
+        end
+    else
+        invalidate_snapshot!(c)
+    end
+    metadata(c)[:writeback] = style
+    c
+end
+
+"""
+    delete_writeback_style!(c::ComponentModel)
+
+Removes the writeback style of `c` together with the init results it stored (the snapshot as
+well as the per-symbol `init` values).
+"""
+function delete_writeback_style!(c::ComponentModel)
+    invalidate_snapshot!(c)
+    delete!(metadata(c), :writeback)
+    # only now, strip_inits! refuses a snapshot style component
+    strip_inits!(c)
+end
+
+"""
+    init_snapshot(c::ComponentModel)
+
+The result of the last snapshot style [`initialize_component!`](@ref) of `c`, as a dict from
+canonical symbols to values, or `nothing` if there is none.
+
+[`get_initial_state`](@ref), [`dump_initial_state`](@ref) and `NWState(nw)` read it ahead of
+the defaults.
+"""
+init_snapshot(c::ComponentModel) = get(metadata(c), :init_snapshot, nothing)
+
+"""
+    delete_init_snapshot!(c::ComponentModel)
+    delete_init_snapshot!(nw::Network, idx::Union{VIndex,EIndex})
+
+Removes the init snapshot which a mutating init with `writeback=:snapshot` stored in the
+component. Its style stays `:snapshot`, so the next mutating init stores a new snapshot.
+Returns `true` if there was a snapshot, `false` otherwise.
+
+See also [`initialize_component!`](@ref).
+"""
+delete_init_snapshot!(c::ComponentModel) = delete_metadata!(c, :init_snapshot)
+delete_init_snapshot!(nw::Network, idx::VCIndex) = delete_init_snapshot!(getcomp(nw, idx))
+delete_init_snapshot!(nw::Network, idx::ECIndex) = delete_init_snapshot!(getcomp(nw, idx))
+
+# drops the snapshot when the init problem of `c` changes
+function invalidate_snapshot!(c::ComponentModel)
+    delete!(metadata(c), :init_snapshot)
+    c
+end
+
+function _assert_no_snapshot_style(c::ComponentModel)
+    if writeback_style(c) === :snapshot
+        throw(ArgumentError("Component $(c.name) stores its init result as a snapshot and has no \
+                             init metadata. Use get_initial_state to read the initialized state \
+                             and NetworkDynamics.delete_init_snapshot! to wipe it."))
+    end
+    nothing
+end
+
+"""
     strip_metadata!(c::ComponentModel, key::Symbol)
 
 Remove all metadata of type `key` from the component.
 """
 function strip_metadata!(c::ComponentModel, key::Symbol)
+    key === :init && _assert_no_snapshot_style(c)
+    key ∈ (:default, :default_from) && invalidate_snapshot!(c)
     md_dict = symmetadata(c)
     for (sym, sym_md) in md_dict
         delete!(sym_md, key)
@@ -253,10 +363,8 @@ for md in ALIASED_METADATA
 
         """
             $($(QuoteNode(fname_strip)))(c::ComponentModel)
-            $($(QuoteNode(fname_strip)))(nw::Network, idx::Union{VIndex,EIndex})
 
-        Removes all `$($(QuoteNode(md)))` values from a component model,
-        or from a component referenced by `idx` in a network.
+        Removes all `$($(QuoteNode(md)))` values from a component model.
 
         See also [`delete_$($(QuoteNode(md)))!`](@ref), [`set_$($(QuoteNode(md)))!`](@ref).
         """
@@ -285,18 +393,53 @@ end
     has_default_or_init(nw::Network, sni::SymbolicIndex)
 
 Checks if a `default` or `init` value is present for symbol `sym` in a component model,
-or for a symbol referenced by `sni` in a network.
+or for a symbol referenced by `sni` in a network. A value in the init snapshot counts as well,
+see [`get_default_or_init`](@ref).
 """
-has_default_or_init(c::Comp_or_NW, sym) = has_default(c, sym) || has_init(c, sym)
+function has_default_or_init(c::ComponentModel, sym)
+    if writeback_style(c) === :snapshot
+        !isnothing(_snapshot_value(c, sym)) || has_default(c, sym)
+    else
+        has_default(c, sym) || has_init(c, sym)
+    end
+end
+has_default_or_init(nw::Network, sni) = has_default_or_init(getcomp(nw, sni), sni.subidx)
 
 """
     get_default_or_init(c::ComponentModel, sym::Symbol)
     get_default_or_init(nw::Network, sni::SymbolicIndex)
 
-Returns if a `default` value if available, otherwise returns `init` value for symbol `sym` in a component model,
-or for a symbol referenced by `sni` in a network.
+Returns the value of symbol `sym` in a component model, or of a symbol referenced by `sni` in
+a network. For a component initialized with `writeback=:snapshot` (see
+[`initialize_component!`](@ref)) this is the value in its init snapshot, else the `default`.
+For other components it is the `default`, else the `init` value.
 """
-get_default_or_init(c::Comp_or_NW, sym) = has_default(c, sym) ? get_default(c, sym) : get_init(c, sym)
+function get_default_or_init(c::ComponentModel, sym)
+    snapshot_style = writeback_style(c) === :snapshot
+    snapval = _snapshot_value(c, sym)
+    if snapshot_style && !isnothing(snapval)
+        snapval
+    elseif has_default(c, sym)
+        get_default(c, sym)
+    elseif snapshot_style
+        throw(ArgumentError("Symbol $sym of component $(c.name) has neither a value in the init \
+                             snapshot nor a default."))
+    else
+        get_init(c, sym)
+    end
+end
+get_default_or_init(nw::Network, sni) = get_default_or_init(getcomp(nw, sni), sni.subidx)
+
+# value of `sym` (or the symbol matching a pattern) in the init snapshot, `nothing` if absent
+function _snapshot_value(c::ComponentModel, sym)
+    snapshot = init_snapshot(c)
+    if isnothing(snapshot)
+        nothing
+    else
+        s = sym isa Symbol ? sym : _match_symbol_name(c, sym)
+        get(snapshot, canonicalize(get_aliasmap(c), s), nothing)
+    end
+end
 
 #### default or guess
 """
@@ -408,17 +551,21 @@ get_bounds_dict(c::ComponentModel) = _get_metadata_dict(c, :bounds, Tuple{Float6
 
 Returns a dictionary mapping symbols to their default values or initialization values (if no default exists).
 Only includes symbols that have either default or init values set.
+The values in the init snapshot of a `writeback=:snapshot` init come first, see
+[`get_default_or_init`](@ref).
 
 See also: [`get_defaults_dict`](@ref), [`get_guesses_dict`](@ref), [`get_inits_dict`](@ref)
 """
 function get_defaults_or_inits_dict(c::ComponentModel)
-    dict = Dict{Symbol, Float64}()
-    for (sym, smd) in c.symmetadata
-        if haskey(smd, :default)
-            dict[sym] = smd[:default]
-        elseif haskey(smd, :init)
-            dict[sym] = smd[:init]
-        end
+    if writeback_style(c) === :snapshot
+        # the snapshot wins over the defaults, there are no init values in this style
+        dict = get_defaults_dict(c)
+        snapshot = init_snapshot(c)
+        isnothing(snapshot) || merge!(dict, snapshot)
+    else
+        # defaults win over the init values
+        dict = get_inits_dict(c)
+        merge!(dict, get_defaults_dict(c))
     end
     dict
 end
@@ -488,7 +635,10 @@ get_metadata(nw::Network, idx::ECIndex, key::Symbol) = get_metadata(getcomp(nw, 
 
 Sets the metadata `key` for the component to `value`.
 """
-set_metadata!(c::ComponentModel, key::Symbol, val) = setindex!(metadata(c), val, key)
+function set_metadata!(c::ComponentModel, key::Symbol, val)
+    key ∈ (:initformula, :initconstraint) && invalidate_snapshot!(c)
+    setindex!(metadata(c), val, key)
+end
 set_metadata!(nw::Network, idx::VCIndex, key::Symbol, val) = set_metadata!(getcomp(nw, idx), key, val)
 set_metadata!(nw::Network, idx::ECIndex, key::Symbol, val) = set_metadata!(getcomp(nw, idx), key, val)
 
@@ -503,6 +653,7 @@ Returns `true` if the metadata existed and was removed, `false` otherwise.
 function delete_metadata!(c::ComponentModel, key::Symbol)
     md = metadata(c)
     if haskey(md, key)
+        key ∈ (:initformula, :initconstraint) && invalidate_snapshot!(c)
         delete!(md, key)
         return true
     end
@@ -1026,44 +1177,63 @@ get_initial_state(nw::Network, sni; kw...) = get_initial_state(getcomp(nw, sni),
 
 function _get_component_observed(cf, state=get_defaults_or_inits_dict(cf); t=NaN)
     obs = Vector{Float64}(undef, length(obssym(cf)))
-    u = get.(Ref(state), sym(cf), NaN)
-    ins = if cf isa EdgeModel
-        (get.(Ref(state), insym(cf).src, NaN),
-         get.(Ref(state), insym(cf).dst, NaN))
+    if isempty(obs)
+        # no observables, no obsf to call
+    elseif !hasinsym(cf)
+        # without names for the inputs there are no values to call the obsf with
+        fill!(obs, NaN)
     else
-        (get.(Ref(state), insym(cf), NaN), )
+        u = get.(Ref(state), sym(cf), NaN)
+        p = get.(Ref(state), psym(cf), NaN)
+        if cf isa EdgeModel
+            src = get.(Ref(state), insym(cf).src, NaN)
+            dst = get.(Ref(state), insym(cf).dst, NaN)
+            obsf(cf)(obs, u, src, dst, p, t)
+        else
+            ins = get.(Ref(state), insym(cf), NaN)
+            obsf(cf)(obs, u, ins, p, t)
+        end
     end
-    p = get.(Ref(state), psym(cf), NaN)
-    obsf(cf)(obs, u, ins..., p, t)
     obs
 end
 
 """
     dump_initial_state([IO=stdout], cf::ComponentModel,
-                       [defaults=get_defaults_dict(cf)],
-                       [inits=get_inits_dict(cf)],
-                       [guesses=get_guesses_dict(cf)],
-                       [bounds=get_bounds_dict(cf)];
+                       [defaults=nothing], [inits=nothing], [guesses=nothing], [bounds=nothing];
                        sigdigits=5, p=true, obs=true)
 
 Prints the initial state of the component model `cf` to `IO` (defaults to stdout). Optionally
 contains parameters and observed.
 
+The dicts which are `nothing` are read from the metadata of `cf`. If neither `defaults` nor
+`inits` is given, the values of the init snapshot (see [`initialize_component!`](@ref)) are
+shown ahead of them.
+
 See also: [`get_initial_state`](@ref) and [`dump_state`](@ref).
 """
 dump_initial_state(cf::ComponentModel, args...; kwargs...) = dump_initial_state(stdout, cf, args...; kwargs...)
 function dump_initial_state(io, cf::ComponentModel,
-                            defaults=get_defaults_dict(cf),
-                            inits=get_inits_dict(cf),
-                            guesses=get_guesses_dict(cf),
-                            bounds=get_bounds_dict(cf);
+                            defaults=nothing,
+                            inits=nothing,
+                            guesses=nothing,
+                            bounds=nothing;
                             sigdigits=5, p=true, obs=true)
-    # Create combined state dict for observed calculation
-    dicts = (; defaults, inits, guesses, bounds)
+    # values passed by the caller are shown as they are, without the snapshot
+    if isnothing(defaults) && isnothing(inits)
+        snapshot = something(init_snapshot(cf), Dict{Symbol,Float64}())
+    else
+        snapshot = Dict{Symbol,Float64}()
+    end
+    defaults = something(defaults, get_defaults_dict(cf))
+    inits    = something(inits, get_inits_dict(cf))
+    guesses  = something(guesses, get_guesses_dict(cf))
+    bounds   = something(bounds, get_bounds_dict(cf))
+    dicts = (; defaults, inits, guesses, bounds, snapshot)
     lns = AnnotatedString[]
     symidx  = _append_states!(lns, cf, sort(sym(cf)), dicts; sigdigits)
     psymidx = _append_states!(lns, cf, sort(psym(cf)), dicts; sigdigits)
-    insymidx = _append_states!(lns, cf, sort(insym_flat(cf)), dicts; sigdigits)
+    _insym = hasinsym(cf) ? sort(insym_flat(cf)) : Symbol[]
+    insymidx = _append_states!(lns, cf, _insym, dicts; sigdigits)
     outsymidx = _append_states!(lns, cf, sort(outsym_flat(cf)), dicts; sigdigits)
 
     obsidx = _append_observed!(lns, cf, dicts; sigdigits)
@@ -1079,7 +1249,7 @@ function dump_initial_state(io, cf::ComponentModel,
         printstyled(io, "Parameters:\n", bold=true)
         _printlines(io, aligned, psymidx)
     end
-    if obs
+    if obs && !isempty(obssym(cf))
         if length(obsidx) == 0
             printstyled(io, "$(length(obssym(cf))) Observed symbols uninitialized.", bold=true)
         elseif length(obsidx) == length(obssym(cf))
@@ -1092,6 +1262,8 @@ function dump_initial_state(io, cf::ComponentModel,
     end
 end
 function _append_states!(lns, cf, syms, dicts; sigdigits)
+    # a symbol in the init snapshot shows the snapshot value, in the color of its kind
+    snapshot = dicts.snapshot
     fidx = length(lns)+1
     for sym in syms
         str = "  &"
@@ -1102,11 +1274,11 @@ function _append_states!(lns, cf, syms, dicts; sigdigits)
         end
         str *= " &&= "
         if haskey(dicts.defaults, sym)
-            val = dicts.defaults[sym]
+            val = get(snapshot, sym, dicts.defaults[sym])
             val_str = str_significant(val; sigdigits, phantom_minus=true)
             str *= styled"{blue:$(val_str)}"
-        elseif haskey(dicts.inits, sym)
-            val = dicts.inits[sym]
+        elseif haskey(snapshot, sym) || haskey(dicts.inits, sym)
+            val = haskey(snapshot, sym) ? snapshot[sym] : dicts.inits[sym]
             val_str = str_significant(val; sigdigits, phantom_minus=true)
             str *= styled"{yellow:$(val_str)}"
         else
@@ -1134,7 +1306,8 @@ end
 function _append_observed!(lns, cf, dicts; sigdigits)
     fidx = length(lns)+1
     syms = obssym(cf)
-    obs = _get_component_observed(cf, merge(dicts.inits, dicts.defaults))
+    state = merge(dicts.inits, dicts.defaults, dicts.snapshot)
+    obs = _get_component_observed(cf, state)
     perm = sortperm(syms)
     for (sym, val) in zip(syms[perm], obs[perm])
         isnan(val) && continue
@@ -1181,7 +1354,7 @@ function dump_state(io, sol, t, idx; sigdigits=3)
     cf = extract_nw(sol)[idx]
     _sym = sort(sym(cf))
     _outsym = sort(outsym_flat(cf))
-    _insym = sort(insym_flat(cf))
+    _insym = hasinsym(cf) ? sort(insym_flat(cf)) : Symbol[]
     _psym = sort(psym(cf))
     _obssym = sort(obssym(cf))
 
@@ -1197,11 +1370,17 @@ function dump_state(io, sol, t, idx; sigdigits=3)
     guesses = [has_guess(cf, sym) ? get_guess(cf, sym) : nothing for sym in allsym]
     inits = [has_init(cf, sym) ? get_init(cf, sym) : nothing for sym in allsym]
     defaults = [has_default(cf, sym) ? get_default(cf, sym) : nothing for sym in allsym]
+    # a symbol in the init snapshot shows the snapshot value, in the color of its kind
+    snapvals = [_snapshot_value(cf, sym) for sym in allsym]
 
     t_str = str_significant(t; sigdigits)
     t0_str = str_significant(sol.t[begin]; sigdigits)
     strings = AnnotatedString[styled"{bold:& &&  t=$t_str &&  t=$t0_str &&  Default/Init}"]
-    for (sym, g, d, i, u0, ut) in zip(allsym, guesses, defaults, inits, u0s, uts)
+    for (sym, g, d, i, sv, u0, ut) in zip(allsym, guesses, defaults, inits, snapvals, u0s, uts)
+        if !isnothing(sv)
+            d = isnothing(d) ? nothing : sv
+            i = sv
+        end
         buf = AnnotatedIOBuffer()
         print(buf, " &"*string(sym)*" && ")
 
@@ -1221,7 +1400,7 @@ function dump_state(io, sol, t, idx; sigdigits=3)
             ival = str_significant(i; sigdigits, phantom_minus=true)
             print(buf, styled"{blue: $ival}")
             if !isnothing(g)
-                gval = str_significant(i; sigdigits, phantom_minus=true)
+                gval = str_significant(g; sigdigits, phantom_minus=true)
                 print(buf, " (from $gval)")
             end
         end
@@ -1292,10 +1471,13 @@ function describe_edges end
     free_p(cf::ComponentModel)
     free_p(nw::Network)
 
-Returns the "free" parameters (parameters without default values) for the given system.
+Returns the "free" parameters of the given system.
 
-# Returns
-- Vector of parameter symbols that do not have default values set
+On a component these are the parameters the initialization solves for, i.e. those without a
+default. This does not depend on whether the component is initialized.
+
+On a network this is a check for parameters still without a value in `NWState(nw)`, i.e. what
+the componentwise init missed. After [`initialize_componentwise!`](@ref) it should be empty.
 
 See also: [`free_u`](@ref), [`has_default`](@ref), [`set_default!`](@ref)
 """
@@ -1303,23 +1485,28 @@ function free_p(cf::NetworkDynamics.ComponentModel)
     return filter(p -> !NetworkDynamics.has_default(cf, p), NetworkDynamics.psym(cf))
 end
 function free_p(nw::Network)
-    setdiff(NetworkDynamics.SII.parameter_symbols(nw), keys(NetworkDynamics.SII.default_values(nw)))
+    vals = pflat(NWState(nw))
+    [s for (s, v) in zip(SII.parameter_symbols(nw), vals) if isnan(v)]
 end
 
 """
-    free_u(nw::Network)
     free_u(cf::ComponentModel)
+    free_u(nw::Network)
 
-Returns the "free" variables/states (variables without default values) for the given system.
+Returns the "free" variables/states of the given system.
 
-# Returns
-- Vector of variable/state symbols that do not have default values set
+On a component these are the states the initialization solves for, i.e. those without a
+default. This does not depend on whether the component is initialized.
+
+On a network this is a check for states still without a value in `NWState(nw)`, i.e. what the
+componentwise init missed. After [`initialize_componentwise!`](@ref) it should be empty.
 
 See also: [`free_p`](@ref), [`has_default`](@ref), [`set_default!`](@ref)
 """
-function free_u(nw::Network)
-    setdiff(NetworkDynamics.SII.variable_symbols(nw), keys(NetworkDynamics.SII.default_values(nw)))
-end
 function free_u(cf::NetworkDynamics.ComponentModel)
     return filter(u -> !NetworkDynamics.has_default(cf, u), NetworkDynamics.sym(cf))
+end
+function free_u(nw::Network)
+    vals = uflat(NWState(nw))
+    [s for (s, v) in zip(SII.variable_symbols(nw), vals) if isnan(v)]
 end

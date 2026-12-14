@@ -625,3 +625,57 @@ end
         @test !has_default(vm, :x)
     end
 end
+
+@testset "NWParameter and free_u/free_p follow NWState" begin
+    # dx = a - b*x + esum, steady state x = a/b for esum = 0
+    function relax!(dx, x, esum, (a, b), t)
+        dx[1] = a - b * x[1] + esum[1]
+        nothing
+    end
+    couple!(e, vs, vd, (k,), t) = (e[1] = k * (vs[1] - vd[1]); nothing)
+    mkv() = VertexModel(; f=relax!, g=1:1, sym=[:x], psym=[:a => 1.0, :b => 2.0],
+                        insym=[:esum => 0.0], name=:relax)
+    # b only through an init formula, k only through default_from
+    v1 = mkv()
+    delete_default!(v1, :b)
+    add_initformula!(v1, @initformula :b = 2 * :a)
+    v2 = mkv()
+    set_guess!(v2, :x, 0.0)
+    e = EdgeModel(; g=AntiSymmetric(couple!), outsym=[:P], psym=[:k],
+                  insym=(; src=[:srcx], dst=[:dstx]), name=:couple)
+    set_default_from!(e, :k, (:src, :a))
+    nw = Network(path_graph(2), [v1, v2], e; dealias=true)
+
+    p = NWParameter(nw)
+    @test p.v[1, :b] == 2.0
+    @test p.e[1, :k] == 1.0
+    @test pflat(p) == pflat(NWState(nw).p)
+    @test all(isnan, pflat(NWParameter(nw; default=false)))
+    @test NWParameter(nw; ptype=Vector{Float32}).pflat isa Vector{Float32}
+
+    # the network forms count every value NWState has, a guess does not
+    @test free_p(nw) == []
+    @test VIndex(1, :b) ∉ free_p(nw)
+    @test Set(free_u(nw)) == Set([VIndex(1, :x), VIndex(2, :x)])
+    # the component forms only look at the defaults
+    @test free_p(nw[VIndex(1)]) == [:b]
+    @test free_p(nw[EIndex(1)]) == [:k]
+
+    # a snapshot is read the same way
+    initialize_component!(nw[VIndex(2)]; writeback=:snapshot, default_overrides=Dict(:a => 3.0),
+                          verbose=false)
+    @test NWParameter(nw).v[2, :a] == 3.0
+    @test pflat(NWParameter(nw)) == pflat(NWState(nw).p)
+    @test free_u(nw) == [VIndex(1, :x)]
+end
+
+@testset "dump_initial_state of an edge without insym" begin
+    g = (o, src, dst, p, t) -> (o[1] = p[1] * (src[1] - dst[1]); nothing)
+    obsf = (o, u, src, dst, p, t) -> (o[1] = 2 * p[1]; nothing)
+    e = EdgeModel(; g=AntiSymmetric(g), outdim=1, psym=[:k => 1.5], obsf, obssym=[:k2])
+    shown = sprint(io -> dump_initial_state(io, e))
+    @test contains(shown, r"k\s+=\s+1.5")
+    # the inputs have no names, so the observables are not evaluated
+    @test contains(shown, "1 Observed symbols uninitialized")
+    @test get_initial_state(e, :k2) === nothing
+end
