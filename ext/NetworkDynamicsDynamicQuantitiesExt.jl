@@ -1,7 +1,7 @@
 module NetworkDynamicsDynamicQuantitiesExt
 
 using NetworkDynamics: NetworkDynamics
-using DynamicQuantities: AbstractQuantity, DimensionError, SymbolicUnits, uconvert, ustrip
+using DynamicQuantities: AbstractQuantity, dimension, uexpand, ustrip
 using ModelingToolkitBase: ModelingToolkitBase
 
 # Same conversion `@mtkmodel` applies to its keyword arguments: express the value in the
@@ -11,14 +11,12 @@ function NetworkDynamics.strip_default_unit(sym, value::AbstractQuantity)
     if isnothing(unit)
         throw(ArgumentError("The value $value for $sym has units, but $sym declares no unit."))
     end
-    target = SymbolicUnits.as_quantity(unit)
-    converted = try
-        uconvert(target, value)
-    catch e
-        e isa DimensionError || rethrow()
+    # expanded, because symbolic units only cancel when they are the same symbol: km/m stays km/m
+    ratio = uexpand(value / unit)
+    if !iszero(dimension(ratio))
         throw(ArgumentError("The value $value for $sym cannot be converted to its unit $unit."))
     end
-    ustrip(converted)
+    ustrip(ratio)
 end
 
 end
