@@ -1,6 +1,5 @@
 using ModelingToolkitBase
 using ModelingToolkitBase: t_nounits as t, D_nounits as Dt
-using SciCompDSL: @mtkmodel # vector-variable test, until its detection works for @component
 using NetworkDynamics
 using NetworkDynamics: AliasMap, get_aliasmap
 using OrdinaryDiffEqTsit5
@@ -494,26 +493,23 @@ end
 end
 
 @testset "Error on vector variables" begin
-    @mtkmodel VectorModel begin
-        @variables begin
-            # out(t)[1:2]
-            out(t)[1:2]
-        end
-        @parameters begin
-            A[1:2], [description = "vector parameter"]
-        end
-        @equations begin
+    @component function VectorModel(; name, scalarize=false)
+        @variables out(t)[1:2]
+        @parameters A[1:2], [description = "vector parameter"]
+        eqs = [
             out[1] ~ A[1] + A[2]
             out[2] ~ A[1] - A[2]
+        ]
+        if scalarize
+            System(eqs, t, collect(out), collect(A); name)
+        else
+            System(eqs, t, [out], [A]; name)
         end
     end
     @named vectormodel = VectorModel()
-    @test_logs (:warn, r"does not support vector-variables .* A\[1\], A\[2\], \(out\(t\)\)\[1\], \(out\(t\)\)\[2\]") begin
-        try
-            VertexModel(vectormodel, [\], [:out])
-        catch
-        end
-    end
+    @test_throws r"does not support vector variables .* A, out\(t\)" VertexModel(vectormodel, [], [:out])
+    @named scalarized = VectorModel(scalarize=true)
+    @test_throws r"does not support vector variables .* A\[1\], A\[2\], \(out\(t\)\)\[1\], \(out\(t\)\)\[2\]" VertexModel(scalarized, [], [:out])
 end
 
 ####
