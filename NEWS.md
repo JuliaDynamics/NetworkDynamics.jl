@@ -11,8 +11,11 @@
 - `NWParameter(nw)` fills the parameters like `NWState(nw)`, so init formulas, `default_from`
   and the init snapshot count. `free_u(nw)` and `free_p(nw)` return the symbols without a value
   in `NWState(nw)` ([#460]).
+- `set_mtk_defaults` (and with it `@cached_component`) converts values with DynamicQuantities
+  units to the unit declared on the symbol and strips them, like `@mtkmodel` does ([#461]).
 
 [#460]: https://github.com/JuliaDynamics/NetworkDynamics.jl/pull/460
+[#461]: https://github.com/JuliaDynamics/NetworkDynamics.jl/pull/461
 
 ## v1.5.0 Changelog
 
