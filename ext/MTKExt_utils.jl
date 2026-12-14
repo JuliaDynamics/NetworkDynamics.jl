@@ -326,6 +326,7 @@ function NetworkDynamics.set_mtk_defaults(sys::System, pairs)
     bindings_changed = false
     for (name, s, v) in zip(names, symbols, defs)
         us = unwrap(s)
+        v = NetworkDynamics.strip_default_unit(us, v)
         # like `@variables x(t)=nothing`, `nothing` means no default
         if isnothing(v)
             # a subsystem keeps its own default, which `initial_conditions` merges back in
