@@ -102,7 +102,7 @@ function _wl_run()
                     _wl_junction(; name=:bus2, vidx=2),
                     _wl_bus(_wl_pqload(; name=:load); name=:bus3, vidx=3)], _wl_lines())
     set_jac_prototype!(pfnw)
-    pfs = find_fixpoint(pfnw, NWState(pfnw; guess=true); alg=nothing)
+    pfs = find_fixpoint(pfnw, NWState(pfnw; guess=:states); alg=nothing)
 
     nw = Network([_wl_bus(_wl_swing(; name=:swing); name=:bus1, vidx=1),
                   _wl_junction(; name=:bus2, vidx=2),

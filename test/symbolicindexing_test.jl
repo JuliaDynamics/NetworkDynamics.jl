@@ -1102,6 +1102,33 @@ end
         @test s[VIndex(1, :x)] == 10.0
         @test s[VIndex(1, :y)] == 11.0
     end
+
+    @testset "guess=:states: guesses land on states only" begin
+        # :x only a guess, :y from a guess formula reading the parameter guess :k,
+        # :k only a guess, :k2 from a guess formula, :r a default
+        v6 = VertexModel(; f=fv, g=1:2, sym=[:x, :y], psym=[:k, :k2, :r => 2.0])
+        set_guess!(v6, :x, 0.5)
+        set_guess!(v6, :k, 3.0)
+        set_guessformula!(v6, @guessformula begin
+            :y = :k + 1
+            :k2 = 2 * :x
+        end)
+        nw6 = Network(path_graph(2), v6, Lib.diffusion_edge())
+
+        s = NWState(nw6; guess=:states)
+        @test s[VIndex(1, :x)] == 0.5
+        @test s[VIndex(1, :y)] == 4.0
+        @test isnan(s[VIndex(1, :k)])
+        @test isnan(s[VIndex(1, :k2)])
+        @test s[VIndex(1, :r)] == 2.0
+
+        s = NWState(nw6; guess=true)
+        @test s[VIndex(1, :k)] == 3.0
+        @test s[VIndex(1, :k2)] == 1.0
+
+        @test_throws ArgumentError NWState(nw6; guess=:all)
+        @test_throws ArgumentError NWState(nw6; guess=0)
+    end
 end
 
 @testset "test equal methods for index types" begin
