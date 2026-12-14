@@ -24,40 +24,46 @@ using ModelingToolkitBase
 using ModelingToolkitBase: t_nounits as t, D_nounits as D
 using OrdinaryDiffEqTsit5
 using CairoMakie
-using SciCompDSL
 nothing #hide
 
 #=
 ## Node Models
 
-We'll start by defining our node models using ModelingToolkitBase.
+We'll start by defining our node models as ModelingToolkitBase components.
 First, let's create a template for common states and equations in all gas nodes:
 =#
-@mtkmodel GasNode begin
-    @variables begin
+@component function GasNode(; name, defaults...)
+    vars = @variables begin
         p(t), [description="Pressure"] # node output
         q̃_nw(t), [description="aggregated flow from pipes into node"] # node input
         q̃_inj(t), [description="flow injected into the network"]
     end
-    @equations begin
+    eqs = [
         q̃_inj ~ -q̃_nw
-    end
+    ]
+    sys = System(eqs, t, vars, []; name)
+    set_mtk_defaults(sys, defaults)
 end
 nothing #hide
 
 #=
-Now we'll define four specific node types:
+Now we'll define four specific node types. Each one *extends* the template: `extend` adds the
+template's states and equations to the new system, and `@unpack` gives us the template states
+the new equations refer to.
 
 **A) A constant pressure node that forces pressure to maintain a specific value**
 =#
-@mtkmodel ConstantPressureNode begin
-    @extend GasNode()
-    @parameters begin
+@component function ConstantPressureNode(; name, defaults...)
+    base = GasNode(; name)
+    @unpack p = base
+    params = @parameters begin
         p_set, [description="Constant pressure setpoint"]
     end
-    @equations begin
+    eqs = [
         p ~ p_set
-    end
+    ]
+    sys = extend(System(eqs, t, [], params; name), base)
+    set_mtk_defaults(sys, defaults)
 end
 nothing #hide
 
@@ -68,54 +74,63 @@ nothing #hide
     We need to use `implicit_output(p)` to handle the fully implicit pressure
     output. See [fully implicit outputs](@ref Fully-Implicit-Outputs) for details.
 =#
-@mtkmodel StaticProsumerNode begin
-    @extend GasNode()
-    @parameters begin
+@component function StaticProsumerNode(; name, defaults...)
+    base = GasNode(; name)
+    @unpack p, q̃_nw = base
+    params = @parameters begin
         q̃_prosumer, [description="flow injected by prosumer"]
     end
-    @equations begin
+    eqs = [
         -q̃_nw ~ q̃_prosumer + implicit_output(p)
-    end
+    ]
+    sys = extend(System(eqs, t, [], params; name), base)
+    set_mtk_defaults(sys, defaults)
 end
 nothing #hide
 
 #=
 **C) A dynamic prosumer node with compliance, which introduces dynamic behavior to the pressure state**
 =#
-@mtkmodel DynamicProsumerNode begin
-    @extend GasNode()
-    @parameters begin
+@component function DynamicProsumerNode(; name, defaults...)
+    base = GasNode(; name)
+    @unpack p, q̃_nw = base
+    params = @parameters begin
         q̃_prosumer, [description="flow injected by prosumer"]
         C=0.1, [description="Compliance"]
     end
-    @equations begin
+    eqs = [
         C*D(p) ~ q̃_prosumer + q̃_nw
-    end
+    ]
+    sys = extend(System(eqs, t, [], params; name), base)
+    set_mtk_defaults(sys, defaults)
 end
 nothing #hide
 
 #=
 **D) A pressure control node that tries to maintain a set pressure by adjusting its injection**
 =#
-@mtkmodel PressureControlNode begin
-    @extend GasNode()
-    @parameters begin
+@component function PressureControlNode(; name, defaults...)
+    base = GasNode(; name)
+    @unpack p, q̃_nw = base
+    params = @parameters begin
         p_set, [description="Pressure setpoint", guess=1]
         K_p=1, [description="Proportional gain"]
         K_i=1, [description="Integral gain"]
         C=0.1, [description="Compliance"]
     end
-    @variables begin
+    vars = @variables begin
         Δp(t), [description="Pressure error"]
         ξ(t), [description="Integral state", guess=0]
         q̃_prosumer(t), [description="flow injected by producer"]
     end
-    @equations begin
+    eqs = [
         Δp ~ p_set - p
         D(ξ) ~ Δp
         q̃_prosumer ~ K_p*Δp + K_i*ξ
         C*D(p) ~ q̃_prosumer + q̃_nw
-    end
+    ]
+    sys = extend(System(eqs, t, vars, params; name), base)
+    set_mtk_defaults(sys, defaults)
 end
 nothing #hide
 
@@ -124,27 +139,32 @@ nothing #hide
 
 Now we'll define our edge models, starting with a template for the pipe:
 =#
-@mtkmodel GasPipe begin
-    @variables begin
+@component function GasPipe(; name, defaults...)
+    vars = @variables begin
         q̃(t), [description="flow through pipe"] #output
         p_src(t), [description="pressure at start of pipe"] #input
         p_dst(t), [description="pressure at end of pipe"] #input
     end
+    sys = System(Equation[], t, vars, []; name)
+    set_mtk_defaults(sys, defaults)
 end
 nothing #hide
 
 #=
 Next, we define a dynamic pipe with inertia (a simple delayed model):
 =#
-@mtkmodel DynamicPipe begin
-    @extend GasPipe()
-    @parameters begin
+@component function DynamicPipe(; name, defaults...)
+    base = GasPipe(; name)
+    @unpack q̃, p_src, p_dst = base
+    params = @parameters begin
         R=0.1, [description="Resistance"]
         M=0.1, [description="Inertia"]
     end
-    @equations begin
+    eqs = [
         M*D(q̃) ~ (p_src - p_dst)/R - q̃ # some simple delayed model
-    end
+    ]
+    sys = extend(System(eqs, t, [], params; name), base)
+    set_mtk_defaults(sys, defaults)
 end
 nothing #hide
 
@@ -152,14 +172,17 @@ nothing #hide
 And finally, a quasistatic pipe model for initialization purposes. This model equals the
 dynamic model at steady state, making it ideal for finding initial conditions:
 =#
-@mtkmodel QuasistaticPipe begin
-    @extend GasPipe()
-    @parameters begin
+@component function QuasistaticPipe(; name, defaults...)
+    base = GasPipe(; name)
+    @unpack q̃, p_src, p_dst = base
+    params = @parameters begin
         R=0.1, [description="Resistance"]
     end
-    @equations begin
+    eqs = [
         q̃ ~ (p_src - p_dst)/R
-    end
+    ]
+    sys = extend(System(eqs, t, [], params; name), base)
+    set_mtk_defaults(sys, defaults)
 end
 nothing #hide
 

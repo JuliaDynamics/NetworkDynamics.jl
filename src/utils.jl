@@ -326,15 +326,16 @@ It is sort of a barrier for `Symbolics` to not descend into the equation. When a
 an equation, it does nothing (defined as 0), but it tricks MTK/Symbolics into believing the
 equation depends on `x`. This can be necessary to define a model with fully implicit outputs.
 
-    @mtkmodel ImplicitForcing begin
-        @variables begin
+    @component function ImplicitForcing(; name)
+        vars = @variables begin
             u(t), [description = "Input Variable", input=true]
             y(t), [description = "fully implicit output", output=true]
         end
-        @equations begin
+        eqs = [
             # 0 ~ u  # WRONG!
             0 ~ u + implicit_output(y) # CORRECT!
-        end
+        ]
+        System(eqs, t, vars, []; name)
     end
     VertexModel(ImplicitForcing(name=:implicit), [:u], [:y])
 """
@@ -476,12 +477,10 @@ Custom MTK metadata type, you can add it to register a postprocessing function `
     function my_postproc(cm::Union{VertexModel, EdgeModel}, namespace)
         # alter the cm as needed, for example add callbacks
     end
-    @mtkmodel MyModel begin
+    @component function MyModel(; name)
         ...
-        @metadata begin
-            ComponentPostprocessing = my_postproc
-        end
-        ...
+        sys = System(eqs, t, vars, params; name)
+        setmetadata(sys, ComponentPostprocessing, my_postproc)
     end
 
 The postprocessing function will be called at the end of the `VertexModel`/`EdgeModel` construction

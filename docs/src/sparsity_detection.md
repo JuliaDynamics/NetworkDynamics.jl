@@ -44,7 +44,7 @@ The conditional `if...else...end` statements generated in the codegen phase are 
 
 !!! details "Setup code"
     ```@example sparsity
-    using NetworkDynamics, ModelingToolkitBase, Graphs, SciCompDSL
+    using NetworkDynamics, ModelingToolkitBase, Graphs
     using SparseArrays, OrdinaryDiffEqRosenbrock, OrdinaryDiffEqNonlinearSolve, NonlinearSolve
     using ModelingToolkitBase: D_nounits as Dt, t_nounits as t
     nothing #hide
@@ -52,33 +52,37 @@ The conditional `if...else...end` statements generated in the codegen phase are 
 
 ```@example sparsity
 # Define a component with conditional logic
-@mtkmodel ValveModel begin
-    @variables begin
+@component function ValveModel(; name, defaults...)
+    vars = @variables begin
         p_src(t), [description="source pressure"]
         p_dst(t), [description="destination pressure"]
         q(t), [description="flow through valve"]
     end
-    @parameters begin
+    params = @parameters begin
         K=1, [description="conductance"]
         active=1, [description="valve state"]
     end
-    @equations begin
+    eqs = [
         q ~ ifelse(active > 0, K * (p_src - p_dst), 0)
-    end
+    ]
+    sys = System(eqs, t, vars, params; name)
+    set_mtk_defaults(sys, defaults)
 end
 
-@mtkmodel NodeModel begin
-    @variables begin
+@component function NodeModel(; name, defaults...)
+    vars = @variables begin
         p(t)=1, [description="pressure"]
         q_nw(t), [description="network flow"]
     end
-    @parameters begin
+    params = @parameters begin
         C=1, [description="capacitance"]
         q_ext, [description="external flow"]
     end
-    @equations begin
+    eqs = [
         C*Dt(p) ~ q_ext + q_nw
-    end
+    ]
+    sys = System(eqs, t, vars, params; name)
+    set_mtk_defaults(sys, defaults)
 end
 nothing # hide
 ```
