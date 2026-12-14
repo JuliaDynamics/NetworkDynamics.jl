@@ -884,9 +884,14 @@ function initialize_component!(cf;
         @warn "Component $(cf.name) has writeback style $(repr(previous)) and is now initialized \
                with writeback=$(repr(style)), which switches its style.$note"
     end
-    # the style holds from here on, also if the solve fails; this clears the init values or the
-    # snapshot, whichever the style does not use
+    # the style holds from here on, also if the solve fails. The result of an earlier init goes
+    # as well, so a failed solve leaves none behind.
     set_writeback_style!(cf, style)
+    if style === :traditional
+        strip_inits!(cf)
+    else
+        invalidate_snapshot!(cf)
+    end
 
     if style === :traditional
         # the arguments go into the metadata, the solve then reads everything from there.
@@ -952,7 +957,6 @@ function initialize_component!(cf;
                 set_guess!(cf, sym, val)
             end
         end
-        strip_inits!(cf)
         for (sym, val) in init_state
             has_default(cf, sym) || set_init!(cf, sym, val)
         end

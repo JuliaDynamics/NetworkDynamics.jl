@@ -85,6 +85,9 @@ end
     @test NetworkDynamics.init_residual(vf) < 1e-8
 
     @test_throws ComponentInitError NetworkDynamics.initialize_component!(vf, tol=0.0; verbose=true)
+    # the failed init leaves no init values behind
+    @test isempty(get_inits_dict(vf))
+    NetworkDynamics.initialize_component!(vf; verbose=false)
 
     # make empty problem (no free vars)
     vf_comp = copy(vf)
@@ -418,7 +421,7 @@ end
     @test get_default(em_free, :K) == 1.63
     @test get_initial_state(em_free, :K) ≈ 0.1/sin(0.1)
 
-    # a failed init leaves the model metadata and an old snapshot alone, the style is set anyway
+    # a failed init leaves the model metadata alone and drops an old snapshot, the style is set anyway
     em_fail = copy(em)
     @test_throws NetworkDynamics.ComponentInitError snapshot!(em_fail; default_overrides)
     @test em_fail.symmetadata == em.symmetadata
@@ -430,7 +433,7 @@ end
     @test em_fail.symmetadata == em.symmetadata
     em_keep = copy(em_snap)
     @test_throws NetworkDynamics.ComponentInitError snapshot!(em_keep; default_overrides)
-    @test init_snapshot(em_keep) == s_ref
+    @test !isinit(em_keep)
 
     # the snapshot goes when the init problem changes, the style stays
     set_default!(em_snap, :K, 2.0) # the snapshot's value
@@ -528,6 +531,12 @@ end
         writeback=:traditional, default_overrides, verbose=false))
     @test writeback_style(em_sw) == :traditional
     @test !isinit(em_sw)
+
+    # a failed traditional init drops the init values of the earlier one
+    em_tfail = copy(em_trad)
+    @test !isempty(get_inits_dict(em_tfail))
+    @test failed(() -> initialize_component!(em_tfail; guesses=Dict{Symbol,Float64}(), verbose=false))
+    @test isempty(get_inits_dict(em_tfail))
 
     # dump_initial_state shows the snapshot, unless the caller passes defaults or inits
     em_dump = copy(em)
