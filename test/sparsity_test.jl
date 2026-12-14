@@ -9,7 +9,6 @@ using SteadyStateDiffEq: SteadyStateDiffEq, SteadyStateProblem
 using SciMLBase: solve
 using ModelingToolkitBase
 using ModelingToolkitBase: D_nounits as Dt, t_nounits as t
-using SciCompDSL
 using InteractiveUtils: subtypes
 
 @__MODULE__()==Main ? includet(joinpath(pkgdir(NetworkDynamics), "test", "ComponentLibrary.jl")) : (const Lib = Main.Lib)
@@ -75,34 +74,38 @@ using InteractiveUtils: subtypes
 end
 
 @testset "test of remove conditional" begin
-    @mtkmodel ConditionalNode begin
-        @variables begin
+    @component function ConditionalNode(; name, defaults...)
+        vars = @variables begin
             p(t)=1, [description="pressure at node"]
             q_nw(t), [description="flow from node to network"]
         end
-        @parameters begin
+        params = @parameters begin
             C=1, [description="capacitance of node"]
             q_external, [description="external flow into node"]
         end
-        @equations begin
+        eqs = [
             C*Dt(p) ~ q_external + q_nw
-        end
+        ]
+        sys = System(eqs, t, vars, params; name)
+        set_mtk_defaults(sys, defaults)
     end
     @named vmtk = ConditionalNode()
 
-    @mtkmodel ValveToggle begin
-        @variables begin
+    @component function ValveToggle(; name, defaults...)
+        vars = @variables begin
             p_src(t), [description="pressure at src"]
             p_dst(t), [description="pressure at dst"]
             q(t), [description="flow through valve"]
         end
-        @parameters begin
+        params = @parameters begin
             K=1, [description="conductance of valve"]
             active=1, [description="active state of valve"]
         end
-        @equations begin
+        eqs = [
             q ~ ifelse(active > 0, K * (p_src - p_dst), 0)
-        end
+        ]
+        sys = System(eqs, t, vars, params; name)
+        set_mtk_defaults(sys, defaults)
     end
     @named valvet_mtk = ValveToggle()
 
@@ -128,19 +131,21 @@ end
         end
     end
     Symbolics.@register_symbolic true_if_else_block(cond, t, f)
-    @mtkmodel ValveToggle2 begin
-        @variables begin
+    @component function ValveToggle2(; name, defaults...)
+        vars = @variables begin
             p_src(t), [description="pressure at src"]
             p_dst(t), [description="pressure at dst"]
             q(t), [description="flow through valve"]
         end
-        @parameters begin
+        params = @parameters begin
             K=1, [description="conductance of valve"]
             active=1, [description="active state of valve"]
         end
-        @equations begin
+        eqs = [
             q ~ true_if_else_block(active > 0, K * (p_src - p_dst), 0)
-        end
+        ]
+        sys = System(eqs, t, vars, params; name)
+        set_mtk_defaults(sys, defaults)
     end
     @named valvet2_mtk = ValveToggle2()
     valvet2 = EdgeModel(valvet2_mtk, [:p_src], [:p_dst], AntiSymmetric([:q]))
@@ -152,21 +157,23 @@ end
     @test_logs Network(g, v, valvet2; sparse=true, warn=false)
     @test_deprecated get_jac_prototype(nw2; verbose=false)
 
-    @mtkmodel NestedValveToggle begin
-        @variables begin
+    @component function NestedValveToggle(; name, defaults...)
+        vars = @variables begin
             p_src(t), [description="pressure at src"]
             p_dst(t), [description="pressure at dst"]
             q(t), [description="flow through valve"]
         end
-        @parameters begin
+        params = @parameters begin
             K=1, [description="conductance of valve"]
             active=1, [description="active state of valve"]
         end
-        @equations begin
+        eqs = [
             q ~ ifelse(active > 0,
                        ifelse(p_src - p_dst > 0, K * (p_src - p_dst), 2 * K * (p_src - p_dst)),
                        0)
-        end
+        ]
+        sys = System(eqs, t, vars, params; name)
+        set_mtk_defaults(sys, defaults)
     end
     @named nested_mtk = NestedValveToggle()
     nested = EdgeModel(nested_mtk, [:p_src], [:p_dst], AntiSymmetric([:q]))
@@ -184,22 +191,24 @@ end
 @testset "conditionals with sunk CSE assignments" begin
     # CSE moves `k*sin(x) + i` into the true branch of the generated `if`, so the arms hold
     # assignments and not just values
-    @mtkmodel BranchyNode begin
-        @variables begin
+    @component function BranchyNode(; name, defaults...)
+        vars = @variables begin
             x(t)=1
             y(t)=1
             i(t)
             o(t)
         end
-        @parameters begin
+        params = @parameters begin
             k=1
             active=1
         end
-        @equations begin
+        eqs = [
             Dt(x) ~ ifelse(active > 0, k*sin(x) + i, -x)
             Dt(y) ~ -y
             o ~ x
-        end
+        ]
+        sys = System(eqs, t, vars, params; name)
+        set_mtk_defaults(sys, defaults)
     end
     @named bn = BranchyNode()
     v = VertexModel(bn, [:i], [:o])
@@ -218,22 +227,24 @@ end
 
     # CSE computes the condition above the `if`. Once the `if` is gone that line is unread,
     # and it has to go too, since the tracer has no `&`.
-    @mtkmodel AndNode begin
-        @variables begin
+    @component function AndNode(; name, defaults...)
+        vars = @variables begin
             x(t)=1
             y(t)=1
             i(t)
             o(t)
         end
-        @parameters begin
+        params = @parameters begin
             k=1
             active=1
         end
-        @equations begin
+        eqs = [
             Dt(x) ~ ifelse((active > 0) & (x > 0), k*sin(x) + i, -x)
             Dt(y) ~ -y
             o ~ x
-        end
+        ]
+        sys = System(eqs, t, vars, params; name)
+        set_mtk_defaults(sys, defaults)
     end
     @named an = AndNode()
     nw_and = Network(path_graph(2), VertexModel(an, [:i], [:o]), e)
@@ -245,20 +256,22 @@ end
                                                                   0 1 0 1]
 
     # an MTK edge with separate src and dst outputs has its g in a `MultipleOutputWrapper`
-    @mtkmodel TwoSidedValve begin
-        @variables begin
+    @component function TwoSidedValve(; name, defaults...)
+        vars = @variables begin
             p_src(t)
             p_dst(t)
             q_src(t)
             q_dst(t)
         end
-        @parameters begin
+        params = @parameters begin
             active=1
         end
-        @equations begin
+        eqs = [
             q_dst ~ ifelse(active > 0, sin(p_src - p_dst), 0)
             q_src ~ -q_dst
-        end
+        ]
+        sys = System(eqs, t, vars, params; name)
+        set_mtk_defaults(sys, defaults)
     end
     @named tsv = TwoSidedValve()
     etsv = EdgeModel(tsv, [:p_src], [:p_dst], [:q_src], [:q_dst])

@@ -3,7 +3,6 @@ using Graphs
 using NetworkDynamics
 using ModelingToolkitBase
 using ModelingToolkitBase: t_nounits as t, D_nounits as Dt
-using SciCompDSL
 
 Base.@propagate_inbounds function diffusionedge!(e, v_s, v_d, (p,), _)
     e .= p * (v_s[1] .- v_d[1])
@@ -71,54 +70,56 @@ Base.@propagate_inbounds function kuramoto_vertex!(dθ, θ, esum, (ω,), t)
 end
 kuramoto_first() = VertexModel(; f=kuramoto_vertex!, sym=[:θ], psym=[:ω], g=1)
 
-function swing_mtk(; kwargs...)
-    @mtkmodel SwingNode begin
-        @variables begin
-            θ(t) = 0.0, [description = "voltage angle", output=true]
-            P(t), [description = "Electical Powerflow into Network", input=true]
-            ω(t) = 0.0, [description = "Rotor frequency"]
-            Pdamping(t), [description = "Damping Power (observed)"]
-        end
-        @parameters begin
-            M = 1, [description = "Inertia"]
-            D = 0.1, [description = "Damping"]
-            Pmech, [description = "Mechanical Power"]
-        end
-        @equations begin
-            Dt(θ) ~ ω
-            Pdamping ~ - D * ω
-            Dt(ω) ~ 1/M * (Pmech + Pdamping + P)
-        end
+@component function SwingNode(; name, defaults...)
+    vars = @variables begin
+        θ(t) = 0.0, [description = "voltage angle", output=true]
+        P(t), [description = "Electical Powerflow into Network", input=true]
+        ω(t) = 0.0, [description = "Rotor frequency"]
+        Pdamping(t), [description = "Damping Power (observed)"]
     end
-    VertexModel(SwingNode(name=:swing_mtk), [:P], [:θ]; kwargs...)
+    params = @parameters begin
+        M = 1, [description = "Inertia"]
+        D = 0.1, [description = "Damping"]
+        Pmech, [description = "Mechanical Power"]
+    end
+    eqs = [
+        Dt(θ) ~ ω
+        Pdamping ~ - D * ω
+        Dt(ω) ~ 1/M * (Pmech + Pdamping + P)
+    ]
+    sys = System(eqs, t, vars, params; name)
+    set_mtk_defaults(sys, defaults)
 end
+swing_mtk(; kwargs...) = VertexModel(SwingNode(name=:swing_mtk), [:P], [:θ]; kwargs...)
 
-function line_mtk(; kwargs...)
-    @mtkmodel StaticPowerLine begin
-        @variables begin
-            srcθ(t), [description = "voltage angle at src end", input=true]
-            dstθ(t), [description = "voltage angle at dst end", input=true]
-            P(t), [description = "flow towards node at dst end", output=true]
-            Δθ(t)
-        end
-        @parameters begin
-            active = 1, [description = "line active"]
-            K = 1.63, [description = "Line conductance"]
-            limit = 1, [description = "Line limit"]
-        end
-        @equations begin
-            Δθ ~ srcθ - dstθ
-            P ~ active*K*sin(Δθ)
-        end
+@component function StaticPowerLine(; name, defaults...)
+    vars = @variables begin
+        srcθ(t), [description = "voltage angle at src end", input=true]
+        dstθ(t), [description = "voltage angle at dst end", input=true]
+        P(t), [description = "flow towards node at dst end", output=true]
+        Δθ(t)
     end
+    params = @parameters begin
+        active = 1, [description = "line active"]
+        K = 1.63, [description = "Line conductance"]
+        limit = 1, [description = "Line limit"]
+    end
+    eqs = [
+        Δθ ~ srcθ - dstθ
+        P ~ active*K*sin(Δθ)
+    ]
+    sys = System(eqs, t, vars, params; name)
+    set_mtk_defaults(sys, defaults)
+end
+function line_mtk(; kwargs...)
     EdgeModel(StaticPowerLine(name=:line_mtk), [:srcθ], [:dstθ], AntiSymmetric([:P]); kwargs...)
 end
 
 ####
 #### Powergrid Models
 ####
-@mtkmodel BusBase begin
-    @variables begin
+@component function BusBase(; name, defaults...)
+    vars = @variables begin
         u_r(t)=1.0, [description = "voltage real part", output=true]
         u_i(t)=0.0, [description = "voltage imaginary part", output=true]
         i_r(t), [description = "current real part (coming from network)", input=true, guess=1.0]
@@ -128,89 +129,103 @@ end
         Pinj(t), [description = "Active Power injection into network"]
         Qinj(t), [description = "Reactive Power injection into network"]
     end
-    @equations begin
+    eqs = [
         θ_meas ~ atan(u_i, u_r)
         u_mag ~ sqrt(u_r^2 + u_i^2)
         Pinj ~ - u_r*i_r - u_i*i_i
         Qinj ~ - u_i*i_r + u_r*i_i
-    end
+    ]
+    sys = System(eqs, t, vars, []; name)
+    set_mtk_defaults(sys, defaults)
 end
 
-@mtkmodel SwingDQ begin
-    @extend BusBase()
-    @variables begin
+@component function SwingDQ(; name, defaults...)
+    base = BusBase(; name)
+    @unpack u_r, u_i, i_r, i_i = base
+    vars = @variables begin
         θ(t), [description = "voltage angle", guess=0.0]
         ω(t), [description = "Rotor frequency", guess=0.0]
         Pel(t), [description = "Electical power flowing from network into node"]
         Pdamping(t), [description = "Damping Power (observed)"]
     end
-    @parameters begin
+    params = @parameters begin
         M = 1, [description = "Inertia"]
         D = 0.1, [description = "Damping"]
         Pmech, [description = "Mechanical Power", guess=1.0]
         V, [description = "Voltage magnitude", guess=1.0]
     end
-    @equations begin
+    eqs = [
         Pel ~ u_r*i_r + u_i*i_i
         Pdamping ~ - D * ω
         Dt(θ) ~ ω
         Dt(ω) ~ 1/M * (Pmech + Pdamping + Pel)
         u_r ~ V*cos(θ)
         u_i ~ V*sin(θ)
-    end
+    ]
+    sys = extend(System(eqs, t, vars, params; name), base)
+    set_mtk_defaults(sys, defaults)
 end
 
 _no_simplify(x) = x
 @register_symbolic _no_simplify(x)
 
-@mtkmodel PQLoad begin
-    @extend BusBase()
-    @parameters begin
+@component function PQLoad(; name, defaults...)
+    base = BusBase(; name)
+    @unpack u_r, u_i, i_r, i_i = base
+    params = @parameters begin
         Pset, [description = "Active Power setpoint", guess=0]
         Qset, [description = "Reactive Power setpoint", guess=0]
     end
-    @equations begin
+    eqs = [
         0 ~ u_r*i_r + u_i*i_i + Pset
         0 ~ u_r*i_i - u_i*i_r + Qset
-    end
+    ]
+    sys = extend(System(eqs, t, [], params; name), base)
+    set_mtk_defaults(sys, defaults)
 end
 
-@mtkmodel TimeDependentPQLoad begin
-    @extend BusBase()
-    @structural_parameters begin
-        Pfun
-    end
-    @parameters begin
+@component function TimeDependentPQLoad(; name, Pfun, defaults...)
+    base = BusBase(; name)
+    @unpack u_r, u_i, i_r, i_i = base
+    params = @parameters begin
         Qset, [description = "Reactive Power setpoint", guess=0]
     end
-    @equations begin
+    eqs = [
         0 ~ u_r*i_r + u_i*i_i + Pfun(t)
         0 ~ u_r*i_i - u_i*i_r + Qset
-    end
+    ]
+    sys = extend(System(eqs, t, [], params; name), base)
+    set_mtk_defaults(sys, defaults)
 end
 
-@mtkmodel PVBus begin
-    @extend BusBase()
-    @parameters begin
+@component function PVBus(; name, defaults...)
+    base = BusBase(; name)
+    @unpack u_r, u_i, i_r, i_i = base
+    params = @parameters begin
         Pset, [description = "Active Power setpoint"]
         Vset = 1.0, [description = "Voltage setpoint"]
     end
-    @equations begin
+    eqs = [
         0 ~ u_r*i_r + u_i*i_i + Pset
         Vset^2 ~ u_r^2 + u_i^2
-    end
+    ]
+    sys = extend(System(eqs, t, [], params; name), base)
+    set_mtk_defaults(sys, defaults)
 end
 
-@mtkmodel SlackBus begin
-    @extend BusBase()
-    @equations begin
+@component function SlackBus(; name, defaults...)
+    base = BusBase(; name)
+    @unpack u_r, u_i = base
+    eqs = [
         u_r ~ 1
         u_i ~ 0
-    end
+    ]
+    sys = extend(System(eqs, t, [], []; name), base)
+    set_mtk_defaults(sys, defaults)
 end
 
-@mtkmodel StaticPowerLineDQ begin
-    @variables begin
+@component function StaticPowerLineDQ(; name, defaults...)
+    vars = @variables begin
         src_u_r(t), [description = "voltage real part", input=true]
         src_u_i(t), [description = "voltage imaginary part", input=true]
         src_i_r(t), [description = "current real part", output=true]
@@ -222,42 +237,43 @@ end
         src_P(t), [description = "active power at src end"]
         dst_P(t), [description = "active power at dst end"]
     end
-    @parameters begin
+    params = @parameters begin
         R = 0.0, [description = "line resistance"]
         X = 1.0, [description = "line reactance"]
         active = 1, [description = "line active", guess=1]
     end
-    begin
-        Z = R + im*X
-        Vsrc = src_u_r + im*src_u_i
-        Vdst = dst_u_r + im*dst_u_i
-        idst = active * 1/Z * (Vsrc - Vdst)
-        isrc = -idst
-    end
-    @equations begin
+    Z = R + im*X
+    Vsrc = src_u_r + im*src_u_i
+    Vdst = dst_u_r + im*dst_u_i
+    idst = active * 1/Z * (Vsrc - Vdst)
+    isrc = -idst
+    eqs = [
         src_i_r ~ simplify(real(isrc))
         src_i_i ~ simplify(imag(isrc))
         dst_i_r ~ simplify(real(idst))
         dst_i_i ~ simplify(imag(idst))
         src_P ~ simplify(real(Vsrc * conj(isrc)))
         dst_P ~ simplify(real(Vdst * conj(idst)))
-    end
+    ]
+    sys = System(eqs, t, vars, params; name)
+    set_mtk_defaults(sys, defaults)
 end
 
-@mtkmodel SwingAndLoadDQ begin
-    @extend BusBase()
-    @components begin
-        swing = SwingDQ()
-        load = PQLoad()
-    end
-    @equations begin
+@component function SwingAndLoadDQ(; name, defaults...)
+    base = BusBase(; name)
+    @unpack u_r, u_i, i_r, i_i = base
+    @named swing = SwingDQ()
+    @named load = PQLoad()
+    eqs = [
         swing.u_r ~ u_r
         swing.u_i ~ u_i
         load.u_r ~ u_r
         load.u_i ~ u_i
         0 ~ i_r - swing.i_r - load.i_r
         0 ~ i_i - swing.i_i - load.i_i
-    end
+    ]
+    sys = extend(System(eqs, t, [], []; name, systems=[swing, load]), base)
+    set_mtk_defaults(sys, defaults)
 end
 
 function dqbus_swing(; kwargs...)
@@ -343,20 +359,21 @@ end
 ####
 #### Injector node versions (reuse same MTK models, flip interface direction)
 ####
-@mtkmodel ShuntHub begin
-    @extend BusBase()
-    @parameters begin
+@component function ShuntHub(; name, defaults...)
+    base = BusBase(; name)
+    @unpack u_r, u_i, i_r, i_i = base
+    params = @parameters begin
         G, [guess=1, description = "Shunt conductance"]
         B, [guess=1, description = "Shunt susceptance"]
     end
-    begin
-        Y = G + im*B
-        ishunt = -Y * (u_r + im*u_i)
-    end
-    @equations begin
+    Y = G + im*B
+    ishunt = -Y * (u_r + im*u_i)
+    eqs = [
         i_r ~ simplify(real(ishunt))
         i_i ~ simplify(imag(ishunt))
-    end
+    ]
+    sys = extend(System(eqs, t, [], params; name), base)
+    set_mtk_defaults(sys, defaults)
 end
 
 function dqbus_swing_injector(; kwargs...)
@@ -472,47 +489,49 @@ end
 #   • line — end base is `default_from = (:src, …)`; an internal base is `bound_to` it.
 
 "Stateless carrier of the system power base; kept alive by a per-unit observable on its host."
-@mtkmodel PUBusBar begin
-    @parameters begin
+@component function PUBusBar(; name, defaults...)
+    params = @parameters begin
         S_b = 100.0, [description = "system power base [MVA]"]
     end
+    sys = System(Equation[], t, [], params; name)
+    set_mtk_defaults(sys, defaults)
 end
 
 "A shunt hub carrying the busbar base. The hub-local `S_b` is `bound_to` `busbar₊S_b` (eliminated)."
-@mtkmodel PUShuntHub begin
-    @extend BusBase()
-    @components begin
-        busbar = PUBusBar()
-    end
-    @parameters begin
+@component function PUShuntHub(; name, defaults...)
+    base = BusBase(; name)
+    @unpack u_r, u_i, i_r, i_i, Pinj, Qinj = base
+    @named busbar = PUBusBar()
+    params = @parameters begin
         G = 0.1, [description = "shunt conductance"]
         B = 0.01, [description = "shunt susceptance"]
         S_b, [bound_to = :busbar₊S_b, description = "hub base (alias of busbar₊S_b)"]
     end
-    @variables begin
+    vars = @variables begin
         S_shunt_pu(t), [description = "shunt apparent power in per-unit of the bus base"]
     end
-    begin
-        Y = G + im*B
-        ishunt = -Y * (u_r + im*u_i)
-    end
-    @equations begin
+    Y = G + im*B
+    ishunt = -Y * (u_r + im*u_i)
+    eqs = [
         i_r ~ simplify(real(ishunt))
         i_i ~ simplify(imag(ishunt))
         S_shunt_pu ~ sqrt(Pinj^2 + Qinj^2) / S_b
-    end
+    ]
+    sys = extend(System(eqs, t, vars, params; name, systems=[busbar]), base)
+    set_mtk_defaults(sys, defaults)
 end
 
 "A swing injector: base `default_from` the hub, rating `Sn` weakly follows the base (`initf_weak`)."
-@mtkmodel PUSwingInjector begin
-    @extend BusBase()
-    @variables begin
+@component function PUSwingInjector(; name, defaults...)
+    base = BusBase(; name)
+    @unpack u_r, u_i, i_r, i_i = base
+    vars = @variables begin
         θ(t), [description = "voltage angle", guess = 0.0]
         ω(t), [description = "rotor frequency", guess = 0.0]
         Pel(t), [description = "electrical power from network into node"]
         loading(t), [description = "electrical loading in per-unit of the machine rating"]
     end
-    @parameters begin
+    params = @parameters begin
         M = 1, [description = "inertia"]
         D = 0.1, [description = "damping"]
         Pmech, [description = "mechanical power", guess = 1.0]
@@ -520,19 +539,21 @@ end
         S_b, [default_from = (:hub, :busbar₊S_b), description = "base copied weakly from the hub"]
         Sn, [initf_weak = S_b, description = "machine rating; weakly follows the base, stays settable"]
     end
-    @equations begin
+    eqs = [
         Pel ~ u_r*i_r + u_i*i_i
         loading ~ Pel / Sn
         Dt(θ) ~ ω
         Dt(ω) ~ 1/M * (Pmech - D*ω + Pel)
         u_r ~ V*cos(θ)
         u_i ~ V*sin(θ)
-    end
+    ]
+    sys = extend(System(eqs, t, vars, params; name), base)
+    set_mtk_defaults(sys, defaults)
 end
 
 "A line whose end base is `default_from` its src bus, with an internal base `bound_to` that end base."
-@mtkmodel PUStaticLine begin
-    @variables begin
+@component function PUStaticLine(; name, defaults...)
+    vars = @variables begin
         src_u_r(t), [input=true]; src_u_i(t), [input=true]
         src_i_r(t), [output=true]; src_i_i(t), [output=true]
         dst_u_r(t), [input=true]; dst_u_i(t), [input=true]
@@ -540,25 +561,25 @@ end
         src_P(t), [description = "active power at src end"]
         src_P_pu(t), [description = "src active power in per-unit of the line base"]
     end
-    @parameters begin
+    params = @parameters begin
         R = 0.04, [description = "line resistance"]
         X = 0.1, [description = "line reactance"]
         S_b, [default_from = (:src, :busbar₊S_b), description = "endpoint base copied from src bus"]
         S_b_int, [bound_to = :S_b, description = "internal base (alias of the endpoint base)"]
     end
-    begin
-        Z = R + im*X
-        Vsrc = src_u_r + im*src_u_i
-        Vdst = dst_u_r + im*dst_u_i
-        idst = 1/Z * (Vsrc - Vdst)
-        isrc = -idst
-    end
-    @equations begin
+    Z = R + im*X
+    Vsrc = src_u_r + im*src_u_i
+    Vdst = dst_u_r + im*dst_u_i
+    idst = 1/Z * (Vsrc - Vdst)
+    isrc = -idst
+    eqs = [
         src_i_r ~ simplify(real(isrc)); src_i_i ~ simplify(imag(isrc))
         dst_i_r ~ simplify(real(idst)); dst_i_i ~ simplify(imag(idst))
         src_P ~ simplify(real(Vsrc * conj(isrc)))
         src_P_pu ~ src_P / S_b_int
-    end
+    ]
+    sys = System(eqs, t, vars, params; name)
+    set_mtk_defaults(sys, defaults)
 end
 
 pu_dqhub(; name, kwargs...) = VertexModel(PUShuntHub(; name, kwargs...), [:i_r,:i_i], [:u_r,:u_i]; verbose=false)

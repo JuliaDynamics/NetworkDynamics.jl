@@ -3,7 +3,6 @@ using SteadyStateDiffEq, OrdinaryDiffEqRosenbrock
 using OrdinaryDiffEqNonlinearSolve
 using ModelingToolkitBase
 using ModelingToolkitBase: t_nounits as t, D_nounits as Dt
-using SciCompDSL
 using SymbolicIndexingInterface: SymbolicIndexingInterface as SII
 using Chairmarks
 using NonlinearSolve
@@ -42,33 +41,36 @@ using NetworkDynamics: SubtaskError
     @test resid(s2) > resid(s0)
 end
 
-@testset "test component initialization" begin
-    @mtkmodel InitSwing begin
-        @variables begin
-            u_r(t)=1, [description="bus d-voltage", output=true]
-            u_i(t)=0.1, [description="bus q-voltage", output=true]
-            i_r(t)=1, [description="bus d-current (flowing into bus)", input=true]
-            i_i(t)=0.1, [description="bus d-current (flowing into bus)", input=true]
-            ω(t), [guess=0.0, description="Rotor frequency"]
-            θ(t), [guess=0.0, bounds=(-π, π), description="Rotor angle"]
-            Pel(t), [guess=1, description="Electrical Power injected into the grid"]
-        end
-        @parameters begin
-            M=0.005, [description="Inertia"]
-            D=0.1, [description="Damping"]
-            V, [description="Voltage magnitude", guess=1, bounds=(0,Inf)]
-            ω_ref=0, [description="Reference frequency"]
-            Pm, [guess=0.1,description="Mechanical Power"]
-            aux, [description="Auxiliary, unused parameter"]
-        end
-        @equations begin
-            Dt(θ) ~ ω - ω_ref
-            Dt(ω) ~ 1/M * (Pm - D*ω - Pel)
-            Pel ~ u_r*i_r + u_i*i_i
-            u_r ~ V*cos(θ)
-            u_i ~ V*sin(θ)
-        end
+@component function InitSwing(; name, defaults...)
+    vars = @variables begin
+        u_r(t)=1, [description="bus d-voltage", output=true]
+        u_i(t)=0.1, [description="bus q-voltage", output=true]
+        i_r(t)=1, [description="bus d-current (flowing into bus)", input=true]
+        i_i(t)=0.1, [description="bus d-current (flowing into bus)", input=true]
+        ω(t), [guess=0.0, description="Rotor frequency"]
+        θ(t), [guess=0.0, bounds=(-π, π), description="Rotor angle"]
+        Pel(t), [guess=1, description="Electrical Power injected into the grid"]
     end
+    params = @parameters begin
+        M=0.005, [description="Inertia"]
+        D=0.1, [description="Damping"]
+        V, [description="Voltage magnitude", guess=1, bounds=(0,Inf)]
+        ω_ref=0, [description="Reference frequency"]
+        Pm, [guess=0.1,description="Mechanical Power"]
+        aux, [description="Auxiliary, unused parameter"]
+    end
+    eqs = [
+        Dt(θ) ~ ω - ω_ref
+        Dt(ω) ~ 1/M * (Pm - D*ω - Pel)
+        Pel ~ u_r*i_r + u_i*i_i
+        u_r ~ V*cos(θ)
+        u_i ~ V*sin(θ)
+    ]
+    sys = System(eqs, t, vars, params; name)
+    set_mtk_defaults(sys, defaults)
+end
+
+@testset "test component initialization" begin
     sys = InitSwing(name=:swing)
     vf = VertexModel(sys, [:i_r, :i_i], [:u_r, :u_i])
 
@@ -159,87 +161,87 @@ end
     @test NetworkDynamics.get_bounds_dict(vf_sync) == custom_bounds
 end
 
-@testset "test component initialization with bounds" begin
-    @mtkmodel SauerPaiMachine begin
-        @parameters begin
-            R_s=0, [description="stator resistance"]
-            X_d=2.0, [description="d-axis synchronous reactance"]
-            X_q=2.0, [description="q-axis synchronous reactance"]
-            X′_d=0.3, [description="d-axis transient reactance"]
-            X′_q=0.3, [description="q-axis transient reactance"]
-            X″_d=0.2, [description="d-axis subtransient reactance"]
-            X″_q=0.2, [description="q-axis subtransient reactance"]
-            X_ls=0.172, [description="stator leakage reactance"]
-            T′_d0=6.66667, [description="d-axis transient time constant"]
-            T″_d0=0.075, [description="d-axis subtransient time constant"]
-            T′_q0=6.66667, [description="q-axis transient time constant"]
-            T″_q0=0.075, [description="q-axis subtransient time constant"]
-            H=1.3, [description="inertia constant"]
-            D=0, [description="direct shaft damping"]
-            # System and machine base
-            S_b=100, [description="System power basis in MVA"]
-            V_b=110, [description="System voltage basis in kV"]
-            ω_b=2*pi*50, [description="System base frequency in rad/s"]
-            Sn=200, [description="Machine power rating in MVA"]
-            Vn=120, [description="Machine voltage rating in kV"]
-            # input/parameter switches
-            vf, [guess=1, bounds=(0,Inf), description="field voltage"]
-            τ_m, [guess=1, bounds=(0, Inf), description="mechanical torque"]
-        end
-        @variables begin
-            # inputs
-            u_r(t)=1, [description="bus d-voltage", output=true]
-            u_i(t)=0, [description="bus q-voltage", output=true]
-            i_r(t)=-0.5, [description="bus d-current (flowing into bus)", input=true]
-            i_i(t)=0, [description="bus d-current (flowing into bus)", input=true]
-            ψ_d(t), [description="d-axis flux linkage"]
-            ψ_q(t), [description="q-axis flux linkage"]
-            ψ″_d(t), [guess=-1, description="flux linkage assosciated with X″_d"]
-            ψ″_q(t), [guess=0, description="flux linkage assosciated with X″_q"]
-            I_d(t), [guess=0, description="d-axis current"]
-            I_q(t), [guess=0, description="q-axis current"]
-            V_d(t), [guess=0, description="d-axis voltage"]
-            V_q(t), [guess=1, description="q-axis voltage"]
-            E′_d(t), [guess=0, description="transient voltage behind transient reactance in d-axis"]
-            E′_q(t), [guess=-1, description="transient voltage behind transient reactance in q-axis"]
-            δ(t), [guess=0, description="rotor angle"]
-            ω(t), [guess=1, description="rotor speed"]
-            τ_e(t), [bounds=(0, Inf), description="electrical torque"]
-            i_mag(t), [description="terminal current magnitude"]
-            i_arg(t), [description="terminal current angle"]
-        end
-        begin
-            γ_d1 = (X″_d - X_ls)/(X′_d - X_ls)
-            γ_q1 = (X″_q - X_ls)/(X′_q - X_ls)
-            γ_d2 = (X′_d-X″_d)/(X′_d-X_ls)^2 # ~ (1 - γ_d1)/(X′_d - X_ls)
-            γ_q2 = (X′_q-X″_q)/(X′_q-X_ls)^2 # ~ (1 - γ_q1)/(X′_q - X_ls)
-            T_to_loc(α)  = [ sin(α) -cos(α);
-                            cos(α)  sin(α)]
-            T_to_glob(α) = [ sin(α)  cos(α);
-                            -cos(α)  sin(α)]
-        end
-        @equations begin
-            [u_r, u_i] .~ T_to_glob(δ)*[V_d, V_q] * (Vn/V_b)
-            [I_d, I_q] .~ -T_to_loc(δ)*[i_r, i_i] * ((S_b/V_b)/(Sn/Vn))
-
-            τ_e ~ ψ_d*I_q - ψ_q*I_d
-            Dt(δ) ~ ω_b*(ω - 1)
-            2*H * Dt(ω) ~ τ_m  - τ_e - D*(ω - 1)
-            V_d ~ -R_s*I_d - ω * ψ_q
-            V_q ~ -R_s*I_q + ω * ψ_d
-
-            T′_d0 * Dt(E′_q) ~ -E′_q - (X_d - X′_d)*(I_d - γ_d2*ψ″_d - (1-γ_d1)*I_d + γ_d2*E′_q) + vf
-            T′_q0 * Dt(E′_d) ~ -E′_d + (X_q - X′_q)*(I_q - γ_q2*ψ″_q - (1-γ_q1)*I_q - γ_q2*E′_d)
-            T″_d0 * Dt(ψ″_d) ~ -ψ″_d + E′_q - (X′_d - X_ls)*I_d
-            T″_q0 * Dt(ψ″_q) ~ -ψ″_q - E′_d - (X′_q - X_ls)*I_q
-
-            ψ_d ~ -X″_d*I_d + γ_d1*E′_q + (1-γ_d1)*ψ″_d
-            ψ_q ~ -X″_q*I_q - γ_q1*E′_d + (1-γ_q1)*ψ″_q
-            i_mag ~ i_r^2 + i_i^2
-            i_arg ~ atan(i_i, i_r)
-        end
+@component function SauerPaiMachine(; name, defaults...)
+    params = @parameters begin
+        R_s=0, [description="stator resistance"]
+        X_d=2.0, [description="d-axis synchronous reactance"]
+        X_q=2.0, [description="q-axis synchronous reactance"]
+        X′_d=0.3, [description="d-axis transient reactance"]
+        X′_q=0.3, [description="q-axis transient reactance"]
+        X″_d=0.2, [description="d-axis subtransient reactance"]
+        X″_q=0.2, [description="q-axis subtransient reactance"]
+        X_ls=0.172, [description="stator leakage reactance"]
+        T′_d0=6.66667, [description="d-axis transient time constant"]
+        T″_d0=0.075, [description="d-axis subtransient time constant"]
+        T′_q0=6.66667, [description="q-axis transient time constant"]
+        T″_q0=0.075, [description="q-axis subtransient time constant"]
+        H=1.3, [description="inertia constant"]
+        D=0, [description="direct shaft damping"]
+        # System and machine base
+        S_b=100, [description="System power basis in MVA"]
+        V_b=110, [description="System voltage basis in kV"]
+        ω_b=2*pi*50, [description="System base frequency in rad/s"]
+        Sn=200, [description="Machine power rating in MVA"]
+        Vn=120, [description="Machine voltage rating in kV"]
+        # input/parameter switches
+        vf, [guess=1, bounds=(0,Inf), description="field voltage"]
+        τ_m, [guess=1, bounds=(0, Inf), description="mechanical torque"]
     end
+    vars = @variables begin
+        # inputs
+        u_r(t)=1, [description="bus d-voltage", output=true]
+        u_i(t)=0, [description="bus q-voltage", output=true]
+        i_r(t)=-0.5, [description="bus d-current (flowing into bus)", input=true]
+        i_i(t)=0, [description="bus d-current (flowing into bus)", input=true]
+        ψ_d(t), [description="d-axis flux linkage"]
+        ψ_q(t), [description="q-axis flux linkage"]
+        ψ″_d(t), [guess=-1, description="flux linkage assosciated with X″_d"]
+        ψ″_q(t), [guess=0, description="flux linkage assosciated with X″_q"]
+        I_d(t), [guess=0, description="d-axis current"]
+        I_q(t), [guess=0, description="q-axis current"]
+        V_d(t), [guess=0, description="d-axis voltage"]
+        V_q(t), [guess=1, description="q-axis voltage"]
+        E′_d(t), [guess=0, description="transient voltage behind transient reactance in d-axis"]
+        E′_q(t), [guess=-1, description="transient voltage behind transient reactance in q-axis"]
+        δ(t), [guess=0, description="rotor angle"]
+        ω(t), [guess=1, description="rotor speed"]
+        τ_e(t), [bounds=(0, Inf), description="electrical torque"]
+        i_mag(t), [description="terminal current magnitude"]
+        i_arg(t), [description="terminal current angle"]
+    end
+    γ_d1 = (X″_d - X_ls)/(X′_d - X_ls)
+    γ_q1 = (X″_q - X_ls)/(X′_q - X_ls)
+    γ_d2 = (X′_d-X″_d)/(X′_d-X_ls)^2 # ~ (1 - γ_d1)/(X′_d - X_ls)
+    γ_q2 = (X′_q-X″_q)/(X′_q-X_ls)^2 # ~ (1 - γ_q1)/(X′_q - X_ls)
+    T_to_loc(α)  = [ sin(α) -cos(α);
+                     cos(α)  sin(α)]
+    T_to_glob(α) = [ sin(α)  cos(α);
+                    -cos(α)  sin(α)]
+    eqs = [
+        [u_r, u_i] .~ T_to_glob(δ)*[V_d, V_q] * (Vn/V_b)
+        [I_d, I_q] .~ -T_to_loc(δ)*[i_r, i_i] * ((S_b/V_b)/(Sn/Vn))
 
+        τ_e ~ ψ_d*I_q - ψ_q*I_d
+        Dt(δ) ~ ω_b*(ω - 1)
+        2*H * Dt(ω) ~ τ_m  - τ_e - D*(ω - 1)
+        V_d ~ -R_s*I_d - ω * ψ_q
+        V_q ~ -R_s*I_q + ω * ψ_d
+
+        T′_d0 * Dt(E′_q) ~ -E′_q - (X_d - X′_d)*(I_d - γ_d2*ψ″_d - (1-γ_d1)*I_d + γ_d2*E′_q) + vf
+        T′_q0 * Dt(E′_d) ~ -E′_d + (X_q - X′_q)*(I_q - γ_q2*ψ″_q - (1-γ_q1)*I_q - γ_q2*E′_d)
+        T″_d0 * Dt(ψ″_d) ~ -ψ″_d + E′_q - (X′_d - X_ls)*I_d
+        T″_q0 * Dt(ψ″_q) ~ -ψ″_q - E′_d - (X′_q - X_ls)*I_q
+
+        ψ_d ~ -X″_d*I_d + γ_d1*E′_q + (1-γ_d1)*ψ″_d
+        ψ_q ~ -X″_q*I_q - γ_q1*E′_d + (1-γ_q1)*ψ″_q
+        i_mag ~ i_r^2 + i_i^2
+        i_arg ~ atan(i_i, i_r)
+    ]
+    sys = System(eqs, t, vars, params; name)
+    set_mtk_defaults(sys, defaults)
+end
+
+@testset "test component initialization with bounds" begin
     sys = SauerPaiMachine(name=:swing)
     vf = VertexModel(sys, [:i_r, :i_i], [:u_r, :u_i]; verbose=false)
 
@@ -322,24 +324,27 @@ end
     @test initialize_component(vm; verbose=false)[:λ] ≈ -0.5
 end
 
-@testset "Test edge initialization" begin
-    @mtkmodel StaticPowerLine begin
-        @variables begin
-            srcθ(t), [description = "voltage angle at src end", input=true]
-            dstθ(t), [description = "voltage angle at dst end", input=true]
-            P(t), [description = "flow towards node at dst end", output=true]
-            Δθ(t)
-        end
-        @parameters begin
-            active = 1, [description = "line active"]
-            K = 1.63, [description = "Line conductance"]
-            limit = 1, [description = "Line limit"]
-        end
-        @equations begin
-            Δθ ~ srcθ - dstθ
-            P ~ active*K*sin(Δθ)
-        end
+@component function StaticPowerLine(; name, defaults...)
+    vars = @variables begin
+        srcθ(t), [description = "voltage angle at src end", input=true]
+        dstθ(t), [description = "voltage angle at dst end", input=true]
+        P(t), [description = "flow towards node at dst end", output=true]
+        Δθ(t)
     end
+    params = @parameters begin
+        active = 1, [description = "line active"]
+        K = 1.63, [description = "Line conductance"]
+        limit = 1, [description = "Line limit"]
+    end
+    eqs = [
+        Δθ ~ srcθ - dstθ
+        P ~ active*K*sin(Δθ)
+    ]
+    sys = System(eqs, t, vars, params; name)
+    set_mtk_defaults(sys, defaults)
+end
+
+@testset "Test edge initialization" begin
     em = EdgeModel(StaticPowerLine(name=:line_mtk), [:srcθ], [:dstθ], AntiSymmetric([:P]))
 
     state = initialize_component(em;
@@ -829,36 +834,39 @@ _recursive_replace(containter, dict) = map(el -> _recursive_replace(el, dict), c
     @test syms == 1:4
 end
 
-@testset "init with additonal contstraints" begin
-    @mtkmodel InitSwing begin
-        @variables begin
-            u_r(t), [description="bus d-voltage", output=true, guess=1]
-            u_i(t)=1, [description="bus q-voltage", output=true, guess=1]
-            i_r(t)=1, [description="bus d-current (flowing into bus)", input=true]
-            i_i(t)=0.1, [description="bus d-current (flowing into bus)", input=true]
-            u_mag(t), [description="bus voltage magnitude"]
-            ω(t), [guess=0.0, description="Rotor frequency"]
-            θ(t), [guess=0.0, bounds=(-π, π), description="Rotor angle"]
-            Pel(t), [guess=1, description="Electrical Power injected into the grid"]
-        end
-        @parameters begin
-            M=0.005, [description="Inertia"]
-            D=0.1, [description="Damping"]
-            V, [description="Voltage magnitude", guess=1]
-            ω_ref=0, [description="Reference frequency"]
-            Pm, [guess=0.1,description="Mechanical Power"]
-            aux, [description="Auxiliary, unused parameter"]
-        end
-        @equations begin
-            Dt(θ) ~ ω - ω_ref
-            Dt(ω) ~ 1/M * (Pm - D*ω - Pel)
-            Pel ~ u_r*i_r + u_i*i_i
-            u_r ~ V*cos(θ)
-            u_i ~ V*sin(θ)
-            u_mag ~ sqrt(u_r^2 + u_i^2)
-        end
+@component function InitSwingUmag(; name, defaults...)
+    vars = @variables begin
+        u_r(t), [description="bus d-voltage", output=true, guess=1]
+        u_i(t)=1, [description="bus q-voltage", output=true, guess=1]
+        i_r(t)=1, [description="bus d-current (flowing into bus)", input=true]
+        i_i(t)=0.1, [description="bus d-current (flowing into bus)", input=true]
+        u_mag(t), [description="bus voltage magnitude"]
+        ω(t), [guess=0.0, description="Rotor frequency"]
+        θ(t), [guess=0.0, bounds=(-π, π), description="Rotor angle"]
+        Pel(t), [guess=1, description="Electrical Power injected into the grid"]
     end
-    vm = VertexModel(InitSwing(name=:swing), [:i_r, :i_i], [:u_r, :u_i])
+    params = @parameters begin
+        M=0.005, [description="Inertia"]
+        D=0.1, [description="Damping"]
+        V, [description="Voltage magnitude", guess=1]
+        ω_ref=0, [description="Reference frequency"]
+        Pm, [guess=0.1,description="Mechanical Power"]
+        aux, [description="Auxiliary, unused parameter"]
+    end
+    eqs = [
+        Dt(θ) ~ ω - ω_ref
+        Dt(ω) ~ 1/M * (Pm - D*ω - Pel)
+        Pel ~ u_r*i_r + u_i*i_i
+        u_r ~ V*cos(θ)
+        u_i ~ V*sin(θ)
+        u_mag ~ sqrt(u_r^2 + u_i^2)
+    ]
+    sys = System(eqs, t, vars, params; name)
+    set_mtk_defaults(sys, defaults)
+end
+
+@testset "init with additonal contstraints" begin
+    vm = VertexModel(InitSwingUmag(name=:swing), [:i_r, :i_i], [:u_r, :u_i])
     ic = @initconstraint begin
         :u_mag - 1
         :Pel - 0.1
@@ -1278,35 +1286,37 @@ end
     end
 end
 
-@testset "test initialization with additional initformula and initconstraint" begin
-    # Create a component model for testing both mutating and non-mutating versions
-    @mtkmodel TestMergeModel begin
-        @variables begin
-            u_r(t)=1, [description="d-voltage", output=true]
-            u_i(t)=0, [description="q-voltage", output=true]
-            i_r(t)=1, [description="d-current", input=true]
-            i_i(t)=0.1, [description="q-current", input=true]
-            θ(t), [guess=0.0, description="angle"]
-            ω(t), [guess=0.0, description="frequency"]
-            V_calc(t), [description="calculated voltage magnitude"]
-            P_calc(t), [description="calculated power"]
-        end
-        @parameters begin
-            M=0.005, [description="inertia"]
-            D=0.1, [description="damping"]
-            P_target=0.5, [guess=0.5, description="target power"]
-            V_target=1.0, [description="target voltage"]
-        end
-        @equations begin
-            Dt(θ) ~ ω
-            Dt(ω) ~ 1/M * (P_target - D*ω)
-            u_r ~ cos(θ)
-            u_i ~ sin(θ)
-            V_calc ~ sqrt(u_r^2 + u_i^2)
-            P_calc ~ u_r*i_r + u_i*i_i
-        end
+# component model for testing both mutating and non-mutating versions
+@component function TestMergeModel(; name, defaults...)
+    vars = @variables begin
+        u_r(t)=1, [description="d-voltage", output=true]
+        u_i(t)=0, [description="q-voltage", output=true]
+        i_r(t)=1, [description="d-current", input=true]
+        i_i(t)=0.1, [description="q-current", input=true]
+        θ(t), [guess=0.0, description="angle"]
+        ω(t), [guess=0.0, description="frequency"]
+        V_calc(t), [description="calculated voltage magnitude"]
+        P_calc(t), [description="calculated power"]
     end
+    params = @parameters begin
+        M=0.005, [description="inertia"]
+        D=0.1, [description="damping"]
+        P_target=0.5, [guess=0.5, description="target power"]
+        V_target=1.0, [description="target voltage"]
+    end
+    eqs = [
+        Dt(θ) ~ ω
+        Dt(ω) ~ 1/M * (P_target - D*ω)
+        u_r ~ cos(θ)
+        u_i ~ sin(θ)
+        V_calc ~ sqrt(u_r^2 + u_i^2)
+        P_calc ~ u_r*i_r + u_i*i_i
+    ]
+    sys = System(eqs, t, vars, params; name)
+    set_mtk_defaults(sys, defaults)
+end
 
+@testset "test initialization with additional initformula and initconstraint" begin
     # Set up test data
     initial_formula = @initformula :V_target = 2.0
     initial_constraint = @initconstraint :u_i
@@ -1675,26 +1685,29 @@ end
     @test state[:P_out]  ≈ 1.5      # solved output = x + y
 end
 
+@component function TwoInjObs(; name, defaults...)
+    vars = @variables begin
+        u(t), [description="node voltage", output=true]
+        i(t), [description="network current", input=true]
+        i1(t)
+        i2(t)
+    end
+    params = @parameters begin
+        P1, [guess=1]
+        P2, [guess=1]
+    end
+    eqs = [
+        i1 ~ P1 * u
+        i2 ~ P2 * u
+        Dt(u) ~ i - i1 - i2
+    ]
+    sys = System(eqs, t, vars, params; name)
+    set_mtk_defaults(sys, defaults)
+end
+
 @testset "defaults on observables as init constraints" begin
     # two injections into one node: only their sum is fixed by the node equation, so P1/P2 are
     # underdetermined. i1/i2 are observables the obs rules cannot invert (bilinear in P and u).
-    @mtkmodel TwoInjObs begin
-        @variables begin
-            u(t), [description="node voltage", output=true]
-            i(t), [description="network current", input=true]
-            i1(t)
-            i2(t)
-        end
-        @parameters begin
-            P1, [guess=1]
-            P2, [guess=1]
-        end
-        @equations begin
-            i1 ~ P1 * u
-            i2 ~ P2 * u
-            Dt(u) ~ i - i1 - i2
-        end
-    end
     vm = VertexModel(TwoInjObs(name=:twoinj), [:i], [:u])
     overrides = Dict(:u => 2.0, :i => 3.0, :i1 => 1.0)
 

@@ -145,7 +145,6 @@ end
 ####
 using ModelingToolkitBase
 using ModelingToolkitBase: t_nounits as t, D_nounits as Dt
-using SciCompDSL
 using NetworkDynamics: settable_symbols, obssym, get_aliasmap,
                        dim, delete_metadata!, ResolutionRule
 using Graphs: path_graph
@@ -154,18 +153,18 @@ import SymbolicIndexingInterface as SII
 # One bus carrying every shape the resolution graph has to tell apart: a sign-flipped relation,
 # a chain of them, an observable defined by a parameter, a genuinely algebraic observable, a
 # multi-root one, and one that depends explicitly on time.
-@mtkmodel AliasNormBus begin
-    @variables begin
+@component function AliasNormBus(; name, defaults...)
+    vars = @variables begin
         u_r(t) = 1.0
         u_i(t) = 0.0
         θ(t); scaled(t); nl(t); Vmeas(t); summed(t); timed(t)
         i_r(t), [input=true]
         P(t), [output=true]
     end
-    @parameters begin
+    params = @parameters begin
         Vset = 1.0
     end
-    @equations begin
+    eqs = [
         Dt(u_r) ~ -u_r + i_r
         Dt(u_i) ~ -u_i
         θ ~ -u_r                    # sign flipped relation to a state
@@ -175,7 +174,9 @@ import SymbolicIndexingInterface as SII
         summed ~ u_r + u_i + Vset   # multi-root
         timed ~ u_r * t             # explicitly time dependent
         P ~ u_r + nl
-    end
+    ]
+    sys = System(eqs, t, vars, params; name)
+    set_mtk_defaults(sys, defaults)
 end
 @named _anb = AliasNormBus()
 const VM = VertexModel(_anb, [:i_r], [:P])
@@ -445,27 +446,29 @@ end
 #### integrator state follows from my output" inverts the PI equation. Neither formula
 #### works without the other, and together they determine everything — no nonlinear solve.
 ####
-@mtkmodel PinPipelineBus begin
-    @variables begin
+@component function PinPipelineBus(; name, defaults...)
+    vars = @variables begin
         x(t), [guess=0]      # integrator state
         v(t) = 1.0           # plant state
         err(t); y(t)
         i(t), [input=true]
         o(t), [output=true]
     end
-    @parameters begin
+    params = @parameters begin
         Kp = 20.0
         Ki = 5.0
         K = 2.0
         vref = 1.0
     end
-    @equations begin
+    eqs = [
         Dt(x) ~ err
         err ~ vref - v
         y ~ Kp*err + Ki*x
         Dt(v) ~ y - K*v + i
         o ~ v
-    end
+    ]
+    sys = System(eqs, t, vars, params; name)
+    set_mtk_defaults(sys, defaults)
 end
 @testset "pinned observables: init pipeline" begin
     @named _ppb = PinPipelineBus()
@@ -605,20 +608,22 @@ end
 #### consume them. The whole point: those formulas share no *raw* symbol with the machine
 #### one, yet must sort after it once canonicalization collapses the alias classes.
 ####
-@mtkmodel GenBusBase begin
-    @variables begin
+@component function GenBusBase(; name, defaults...)
+    vars = @variables begin
         u_r(t)=1.0, [output=true]
         u_i(t)=0.0, [output=true]
         i_r(t), [input=true, guess=1.0]
         i_i(t), [input=true, guess=0.0]
         u_mag(t)
     end
-    @equations begin
+    eqs = [
         u_mag ~ sqrt(u_r^2 + u_i^2)
-    end
+    ]
+    sys = System(eqs, t, vars, []; name)
+    set_mtk_defaults(sys, defaults)
 end
-@mtkmodel GenMachine begin
-    @variables begin
+@component function GenMachine(; name, defaults...)
+    vars = @variables begin
         u_r(t)=1.0, [output=true]
         u_i(t)=0.0, [output=true]
         i_r(t), [input=true, guess=1.0]
@@ -629,52 +634,57 @@ end
         Efd(t), [input=true, guess=1.0]   # field voltage, from the AVR
         Pm(t), [input=true, guess=1.0]    # mechanical power, from the governor
     end
-    @parameters begin
+    params = @parameters begin
         M = 1.0
         D = 0.1
     end
-    @equations begin
+    eqs = [
         Pel ~ u_r*i_r + u_i*i_i
         Dt(θ) ~ ω
         Dt(ω) ~ 1/M*(Pm - D*ω + Pel)
         u_r ~ Efd*cos(θ)                  # stylized Park relation (algebraic, not an alias)
         u_i ~ Efd*sin(θ)
-    end
+    ]
+    sys = System(eqs, t, vars, params; name)
+    set_mtk_defaults(sys, defaults)
 end
-@mtkmodel GenAVR begin
-    @variables begin
+@component function GenAVR(; name, defaults...)
+    vars = @variables begin
         Efd(t), [output=true, guess=1.0]
         Vmeas(t), [input=true]
     end
-    @parameters begin
+    params = @parameters begin
         Ka = 10.0
         Vref, [guess=1.0]
     end
-    @equations begin
+    eqs = [
         Dt(Efd) ~ Ka*(Vref - Vmeas) - Efd
-    end
+    ]
+    sys = System(eqs, t, vars, params; name)
+    set_mtk_defaults(sys, defaults)
 end
-@mtkmodel GenGov begin
-    @variables begin
+@component function GenGov(; name, defaults...)
+    vars = @variables begin
         Pm(t), [output=true, guess=1.0]
         ω_meas(t), [input=true]
     end
-    @parameters begin
+    params = @parameters begin
         Kg = 5.0
         Pref, [guess=1.0]
     end
-    @equations begin
+    eqs = [
         Dt(Pm) ~ Pref - Kg*ω_meas - Pm
-    end
+    ]
+    sys = System(eqs, t, vars, params; name)
+    set_mtk_defaults(sys, defaults)
 end
-@mtkmodel GenBusModel begin
-    @extend GenBusBase()
-    @components begin
-        machine = GenMachine()
-        avr = GenAVR()
-        gov = GenGov()
-    end
-    @equations begin
+@component function GenBusModel(; name, defaults...)
+    base = GenBusBase(; name)
+    @unpack u_r, u_i, i_r, i_i, u_mag = base
+    @named machine = GenMachine()
+    @named avr = GenAVR()
+    @named gov = GenGov()
+    eqs = [
         machine.u_r ~ u_r
         machine.u_i ~ u_i
         0 ~ i_r - machine.i_r
@@ -683,7 +693,9 @@ end
         machine.Pm ~ gov.Pm       # alias class {machine₊Pm, gov₊Pm}, survivor gov₊Pm
         avr.Vmeas ~ u_mag
         gov.ω_meas ~ machine.ω
-    end
+    ]
+    sys = extend(System(eqs, t, [], []; name, systems=[machine, avr, gov]), base)
+    set_mtk_defaults(sys, defaults)
 end
 
 @testset "Step 5a: machine + AVR + governor stacking" begin
@@ -801,45 +813,49 @@ end
 #### simplifier keeps as canonical is settled by the name tiebreak in `pick_best_alias_names`
 #### / `reduce_equations`, which prefers the alphabetically (lexicographically) first name.
 ####
-@mtkmodel ObsAliasProducer begin
-    @variables begin
+@component function ObsAliasProducer(; name, defaults...)
+    vars = @variables begin
         x1(t), [guess=1]
         x2(t), [guess=1]
         out_u(t)
     end
-    @parameters begin
+    params = @parameters begin
         K1 = 0.5
         K2 = 0.5
         r1, [guess=1]
         r2, [guess=1]
     end
-    @equations begin
+    eqs = [
         Dt(x1) ~ r1 - x1
         Dt(x2) ~ r2 - x2
         out_u ~ K1*x1 + K2*x2   # many-to-one: a pure alias of no single state
-    end
+    ]
+    sys = System(eqs, t, vars, params; name)
+    set_mtk_defaults(sys, defaults)
 end
-@mtkmodel ObsAliasConsumer begin
-    @variables begin
+@component function ObsAliasConsumer(; name, defaults...)
+    vars = @variables begin
         y(t) = 1.0
         inp_u(t)
     end
-    @equations begin
+    eqs = [
         Dt(y) ~ inp_u - 2*y     # steady state ⇔ the demand `inp_u = 2y`
-    end
+    ]
+    sys = System(eqs, t, vars, []; name)
+    set_mtk_defaults(sys, defaults)
 end
-@mtkmodel ObsAliasBus begin
-    @components begin
-        producer = ObsAliasProducer()
-        consumer = ObsAliasConsumer()
-    end
-    @variables begin
+@component function ObsAliasBus(; name, defaults...)
+    @named producer = ObsAliasProducer()
+    @named consumer = ObsAliasConsumer()
+    vars = @variables begin
         o(t), [output=true, guess=1]
     end
-    @equations begin
+    eqs = [
         producer.out_u ~ consumer.inp_u   # the connection: an observable-only alias class
         o ~ consumer.y
-    end
+    ]
+    sys = System(eqs, t, vars, []; name, systems=[producer, consumer])
+    set_mtk_defaults(sys, defaults)
 end
 
 @testset "observable-only alias class" begin

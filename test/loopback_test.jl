@@ -2,92 +2,93 @@ using Test
 using NetworkDynamics
 using ModelingToolkitBase
 using ModelingToolkitBase: t_nounits as t, D_nounits as D
-using SciCompDSL
 using OrdinaryDiffEqTsit5
 using Graphs
 
 # Shared components used by both implementations
 
-@mtkmodel NWTerminal begin
-    @variables begin
+@component function NWTerminal(; name, defaults...)
+    vars = @variables begin
         v(t), [description="Voltage at node"]
         i(t), [description="Current flowing into node"]
     end
+    sys = System(Equation[], t, vars, []; name)
+    set_mtk_defaults(sys, defaults)
 end
 
-@mtkmodel VoltageSource begin
-    @components begin
-       p = NWTerminal()
-    end
-    @parameters begin
+@component function VoltageSource(; name, defaults...)
+    @named p = NWTerminal()
+    params = @parameters begin
         V = 1.0
     end
-    @variables begin
+    vars = @variables begin
         i(t), [description="produced current by ideal voltage source (observable)"]
     end
-    @equations begin
+    eqs = [
         i ~ -p.i
         p.v ~ V
-    end
+    ]
+    sys = System(eqs, t, vars, params; name, systems=[p])
+    set_mtk_defaults(sys, defaults)
 end
 @named vs = VoltageSource()
 vs_vertex = VertexModel(vs, [:p₊i], [:p₊v])
 
-@mtkmodel Resistor begin
-    @components begin
-        src = NWTerminal()
-        dst = NWTerminal()
-    end
-    @parameters begin
+@component function Resistor(; name, defaults...)
+    @named src = NWTerminal()
+    @named dst = NWTerminal()
+    params = @parameters begin
         R = 1
     end
-    @equations begin
+    eqs = [
         dst.i ~ (src.v - dst.v)/R
         src.i ~ -dst.i
-    end
+    ]
+    sys = System(eqs, t, [], params; name, systems=[src, dst])
+    set_mtk_defaults(sys, defaults)
 end
 @named resistor = Resistor()
 
 # Part A: Modeling with Injector Nodes and LoopbackConnection
 
-@mtkmodel Capacitor begin
-    @components begin
-        p = NWTerminal(;v=0)
-    end
-    @parameters begin
+@component function Capacitor(; name, defaults...)
+    @named p = NWTerminal(; v=0)
+    params = @parameters begin
         C = 1.0
     end
-    @equations begin
+    eqs = [
         D(p.v) ~ p.i / C
-    end
+    ]
+    sys = System(eqs, t, [], params; name, systems=[p])
+    set_mtk_defaults(sys, defaults)
 end
 @named cap = Capacitor()
 hub_vertex = VertexModel(cap, [:p₊i], [:p₊v], name=:hub)
 
-@mtkmodel ResistorInjector begin
-    @components begin
-        p = NWTerminal()
-    end
-    @parameters begin
+@component function ResistorInjector(; name, defaults...)
+    @named p = NWTerminal()
+    params = @parameters begin
         R = 100.0
     end
-    @equations begin
+    eqs = [
         p.i ~ p.v/R
-    end
+    ]
+    sys = System(eqs, t, [], params; name, systems=[p])
+    set_mtk_defaults(sys, defaults)
 end
 @named resistor_inj = ResistorInjector()
 Rinj_vertex = VertexModel(resistor_inj, [:p₊v], [:p₊i], name=:R_injector, ff_to_constraint=false)
 
-@mtkmodel InductorInjector begin
-    @components begin
-        p = NWTerminal()
-    end
-    @parameters begin
+@component function InductorInjector(; name, defaults...)
+    @named p = NWTerminal()
+    params = @parameters begin
         L = 0.1
     end
-    @equations begin
+    eqs = [
         D(p.i) ~ p.v / L
-    end
+    ]
+    sys = System(eqs, t, [], params; name, systems=[p])
+    set_mtk_defaults(sys, defaults)
 end
 @named inductor_inj = InductorInjector()
 Linj_vertex = VertexModel(inductor_inj, [:p₊v], [:p₊i], name=:L_injector, ff_to_constraint=false)
@@ -126,22 +127,22 @@ sol1 = solve(prob1, Tsit5(), saveat=0.1)
 
 # Part B: Modeling with a Single VertexModel
 
-@mtkmodel CRLModel begin
-    @components begin
-        cap = Capacitor()
-        resistor = ResistorInjector()
-        inductor = InductorInjector()
-    end
-    @variables begin
+@component function CRLModel(; name, defaults...)
+    @named cap = Capacitor()
+    @named resistor = ResistorInjector()
+    @named inductor = InductorInjector()
+    vars = @variables begin
         v(t), [description="Voltage at node"]
         i(t)=0, [description="Current flowing into node"]
     end
-    @equations begin
+    eqs = [
         0 ~ resistor.p.i + inductor.p.i + cap.p.i - i
         v ~ cap.p.v
         v ~ resistor.p.v
         v ~ inductor.p.v
-    end
+    ]
+    sys = System(eqs, t, vars, []; name, systems=[cap, resistor, inductor])
+    set_mtk_defaults(sys, defaults)
 end
 @named crl_model = CRLModel()
 crl_vertex = VertexModel(crl_model, [:i], [:v], name=:CRL_vertex)

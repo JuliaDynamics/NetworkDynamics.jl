@@ -4,7 +4,6 @@ using Chairmarks: @b
 using NetworkDynamics: StateBufIdx, OutBufIdx, ExtMap, collect_externals!
 using ModelingToolkitBase
 using ModelingToolkitBase: t_nounits as t, D_nounits as Dt
-using SciCompDSL
 using Random
 using CUDA, Adapt
 
@@ -53,17 +52,19 @@ end
     e_noff = EdgeModel(f=feext, g=AntiSymmetric(1), dim=1, extin=[EIndex(2,:a)])
     e_ff   = EdgeModel(f=feext, g=geext, outdim=1, dim=1, extin=[EIndex(2,:a)])
 
-    @mtkmodel EdgeExt begin
-        @variables begin
+    @component function EdgeExt(; name, defaults...)
+        vars = @variables begin
             srcin(t)
             dstin(t)
             extin1(t)
             extin2(t)
             out(t)
         end
-        @equations begin
+        eqs = [
             out ~ extin1 + extin2
-        end
+        ]
+        sys = System(eqs, t, vars, []; name)
+        set_mtk_defaults(sys, defaults)
     end
     @named edge = EdgeExt()
     edgem = EdgeModel(edge, :srcin, :dstin, Directed(:out); extin=[:extin1 => VIndex(2,:a), :extin2 => VIndex(2,:a)])
@@ -76,16 +77,18 @@ end
     # vertex 1 integrates o, the MTK edge outputs o
     vdst = VertexModel(f=(dv, v, esum, ext, p, t) -> dv[1] = ext[1], g=1, sym=[:y], dim=1,
                        extin=[VIndex(2, :o)])
-    @mtkmodel EdgeOutExt begin
-        @variables begin
+    @component function EdgeOutExt(; name, defaults...)
+        vars = @variables begin
             srcin(t)
             dstin(t)
             ext(t)
             out(t)
         end
-        @equations begin
+        eqs = [
             out ~ ext
-        end
+        ]
+        sys = System(eqs, t, vars, []; name)
+        set_mtk_defaults(sys, defaults)
     end
     @named edge = EdgeOutExt()
     em = EdgeModel(edge, :srcin, :dstin, AntiSymmetric(:out); extin=[:ext => VIndex(2, :o)])
