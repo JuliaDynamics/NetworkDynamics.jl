@@ -635,12 +635,10 @@ function initialize_component(cf;
     metadata_initformulas = has_initformula(cf) ? get_initformulas(cf) : nothing
     combined_initformulas = collect_formulas(metadata_initformulas, additional_initformula)
 
-    # observables with a default before the formula pass; they get a different warning,
-    # or an init constraint via opt-in
-    pre_formula_obs = Set(s for s in keys(defaults) if s ∈ obssym(cf))
-
-    # seed `defaults` (default-only here) with everything the resolution graph derives
-    extend_knowns_by_formulas!(defaults, cf, combined_initformulas; am, t, verbose, io)
+    # seed `defaults` (default-only here) with everything the resolution graph derives;
+    # `provenance` tells which values came from a formula
+    provenance = Dict{Symbol,Symbol}()
+    extend_knowns_by_formulas!(defaults, cf, combined_initformulas; am, t, provenance, verbose, io)
 
     metadata_guessformulas = has_guessformula(cf) ? get_guessformulas(cf) : nothing
     combined_guessformulas = collect_formulas(metadata_guessformulas, additional_guessformula)
@@ -770,8 +768,7 @@ function initialize_component(cf;
         broken_obs = broken_observable_defaults(cf, init_state, observable_defaults; t)
         if !isempty(broken_obs)
             broken_msgs = map(broken_obs) do (sym, def, val)
-                origin = sym ∈ pre_formula_obs ? "default" : "pinned by InitFormula"
-                "  $sym = $val ($origin: $def)"
+                "  $sym = $val ($(_obs_origin(provenance, sym)): $def)"
             end
             fullmsg = "Initialized model has observables that differ from their specified values:" *
                   "\n" * join(broken_msgs, "\n")
@@ -802,6 +799,18 @@ function observable_default_constraint(pre_formula_obs, defaults; verbose=false,
             res[i] = u[s] - vals[i]
         end
         nothing
+    end
+end
+
+# where the value on an observable came from, for the messages about it
+function _obs_origin(provenance, sym)
+    p = get(provenance, sym, :provided)
+    if p === :strong_formula
+        "pinned by InitFormula"
+    elseif p === :weak_formula
+        "pinned by weak InitFormula"
+    else
+        "default"
     end
 end
 

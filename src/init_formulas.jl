@@ -601,10 +601,12 @@ function formula_symbolcache(cf::ComponentModel)
 end
 
 """
-    extend_knowns_by_formulas!(knowns, cf, formulas; am, t, targets, error_unresolvable, verbose, io)
+    extend_knowns_by_formulas!(knowns, cf, formulas; am, t, targets, error_unresolvable,
+                               provenance, verbose, io)
 
 Extend `knowns` in place by whatever the component's `:obsrules` and the user's init `formulas`
-can derive from it, using [`resolve_rules`](@ref).
+can derive from it, using [`resolve_rules`](@ref). A `provenance` dict, if given, gets the rank
+of every value written, e.g. `:strong_formula`.
 
 `targets` narrows down what is worth computing, e.g. an `NWState` only cares about states and
 parameters. With `t=NaN` no time is given, and a rule reading `:t` simply does not fire.
@@ -613,7 +615,8 @@ See [`_resolution_rules`](@ref) for when the pass runs at all.
 """
 function extend_knowns_by_formulas!(knowns, cf, formulas;
                                     am=get_aliasmap(cf), t=NaN, targets=nothing,
-                                    error_unresolvable=true, verbose=false, io=stdout)
+                                    error_unresolvable=true, provenance=nothing,
+                                    verbose=false, io=stdout)
     # collect rules (user formulas + obs rules)
     rules = _resolution_rules(cf, formulas, am, s -> haskey(knowns, s))
     isempty(rules) && return knowns
@@ -639,6 +642,7 @@ function extend_knowns_by_formulas!(knowns, cf, formulas;
         # pin, which does belong in `knowns`
         (s ∈ settable || p !== :derived) || continue
         knowns[s] = v
+        isnothing(provenance) || (provenance[s] = p)
     end
     return knowns
 end
