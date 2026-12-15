@@ -84,6 +84,17 @@ function find_fixpoint(nw::Network, x0::AbstractVector, p::AbstractVector;
     # a network without states is trivially at its fixpoint
     isempty(x0) && return NWState(nw, x0, NWParameter(nw, p))
 
+    # a state without start value is wrong whatever the equations read
+    nan_states = findall(isnan, x0)
+    if !isempty(nan_states)
+        syms = SII.variable_symbols(nw)[nan_states]
+        n = length(syms)
+        throw(NetworkInitError("$n $(n == 1 ? "state is" : "states are") NaN in the start point \
+                                of the steady-state search: $(_capped_symlist(syms)). Set them \
+                                manually, or define guesses in the network and build the start \
+                                point with NWState(nw; guess=:states)."))
+    end
+
     alg = isnothing(alg) ? default_fixpoint_alg(nw) : alg
     nw_fixed_t = NetworkFixedT(nw, t)
 
@@ -102,32 +113,20 @@ function find_fixpoint(nw::Network, x0::AbstractVector, p::AbstractVector;
         if isnothing(fn_error)
             nans = findall(isnan, du)
             syms = SII.variable_symbols(nw)[nans]
-            println(io, "Evaluation of network rhs at t=$t resulted in NaNs.)")
-            println(io, "  NaN-Results:  ", join(syms, ", "))
+            println(io, "Evaluation of network rhs at t=$t resulted in NaNs.")
+            println(io, "  NaN-Results:  ", _capped_symlist(syms))
             print(io,"Possible causes:")
         else
             print(io, "Evaluation of network rhs at t=$t led to an error! Possible causes:")
         end
 
-        if any(isnan, x0) || any(isnan, p)
-            print(io, "\n - Some input states/parameters contained NaN:")
-            if any(isnan, x0)
-                nan_indices = findall(isnan, x0)
-                variable_symbols = NetworkDynamics.SII.variable_symbols(nw)
-                missing_vars = [string(variable_symbols[i]) for i in nan_indices]
-                print(io, "\n   Variables:  ", join(missing_vars, ", "))
-            end
-
-            if any(isnan, p)
-                nan_indices = findall(isnan, p)
-                parameter_symbols = NetworkDynamics.SII.parameter_symbols(nw)
-                missing_params = [string(parameter_symbols[i]) for i in nan_indices]
-                print(io, "\n   Parameters: ", join(missing_params, ", "))
-            end
+        if any(isnan, p)
+            missing_params = SII.parameter_symbols(nw)[findall(isnan, p)]
+            print(io, "\n - Some parameters are NaN: ", _capped_symlist(missing_params))
         end
 
         if output_nans && isnan(t)
-            print(io, "\n - Network was evaluated at t=NaN, maybe your system has explicit time dependency? Try specifying kw argument `t` to decide on time")
+            print(io, "\n - Network was evaluated at t=NaN, maybe your system has explicit time dependency? Try specifying kw argument t to decide on time")
         end
         if !isnothing(fn_error)
             print(io, "\nCausing ERROR:\n")
@@ -160,6 +159,12 @@ end
 
 _solve_kwargs_str(kwargs) = isempty(kwargs) ? "; kwargs..." :
     "; " * join(("$k=$(repr(v))" for (k, v) in pairs(kwargs)), ", ")
+
+# the first `n` symbols, so an error on a large network stays readable
+function _capped_symlist(syms; n=5)
+    shown = join(first(syms, n), ", ")
+    length(syms) > n ? "$shown and $(length(syms) - n) more" : shown
+end
 
 # Without a sparsity pattern we have no reason to overrule NonlinearSolve. With one, the
 # default polyalg is a bad fit: it opens with Broyden/Klement, which carry a dense
@@ -428,7 +433,7 @@ function initialization_problem(cf::T,
             print(io, " - Residual contains NaNs in equations for ", join(nan_eqs, ", "), "\n")
             if isnan(t)
                 print(io, "   System initialized at t=NaN, maybe your system has explicit \
-                    time dependency? Try specifying kw argument `t` to decide on time\n")
+                    time dependency? Try specifying kw argument t to decide on time\n")
             end
         end
         if !isnothing(fn_error)
@@ -1027,7 +1032,7 @@ function init_residual(cf::ComponentModel, state=get_defaults_or_inits_dict(cf);
     if isnan(resnorm)
         err_str = if isnan(t)
             "Residual of component is NaN at t=NaN! Maybe your system has \
-                explicit time dependency? Try specifying kw argument `t` to decide on time."
+                explicit time dependency? Try specifying kw argument t to decide on time."
         else
             "Residual of component is NaN, which should not happen for an initialized system!"
         end

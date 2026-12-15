@@ -1485,6 +1485,11 @@ end
     u0nan = uflat(NWState(nws))
     u0nan[1] = NaN
     @test_throws NetworkInitError find_fixpoint(nws, u0nan)
+    @test_throws r"1 state is NaN in the start point of the steady-state search" find_fixpoint(nws, u0nan)
+    s_allnan = NWState(nws, fill(NaN, dim(nws)), pflat(NWState(nws)))
+    @test_throws r"8 states are NaN in the start point of the steady-state search: VIndex" find_fixpoint(nws, s_allnan)
+    @test NetworkDynamics._capped_symlist(1:12) == "1, 2, 3, 4, 5 and 7 more"
+    @test NetworkDynamics._capped_symlist(1:3) == "1, 2, 3"
 
     Pfun_error(t) = t==1.0 ? error("GOTCHA!") : 0.0
     @register_symbolic Pfun_error(t)
