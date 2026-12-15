@@ -1728,6 +1728,25 @@ end
     set_mtk_defaults(sys, defaults)
 end
 
+@component function OutputObs(; name, defaults...)
+    vars = @variables begin
+        x(t), [guess=1]
+        y(t), [output=true]
+        i(t), [input=true]
+        o(t)
+    end
+    params = @parameters begin
+        P, [guess=1]
+    end
+    eqs = [
+        Dt(x) ~ i - P * x
+        y ~ x^2
+        o ~ 2 * y
+    ]
+    sys = System(eqs, t, vars, params; name)
+    set_mtk_defaults(sys, defaults)
+end
+
 @testset "defaults on observables as init constraints" begin
     # two injections into one node: only their sum is fixed by the node equation, so P1/P2 are
     # underdetermined. i1/i2 are observables the obs rules cannot invert (bilinear in P and u).
@@ -1868,6 +1887,28 @@ end
                                                            :P2 => 3.0, :s => 3.0),
                          constrain_obs_defaults=true, verbose=true, io=buf)
     @test isempty(constrained_obs(String(take!(buf))))
+
+    # (7) the obsf cannot see a default on an output which is not a state, it computes y from x
+    # again. The rules read y directly, so o is fixed by the default on y.
+    vm_out = VertexModel(OutputObs(name=:outobs), [:i], [:y])
+    s = initialize_component(vm_out; default_overrides=Dict(:i => 4.0, :y => 4.0, :o => 8.0),
+                             constrain_obs_defaults=true, verbose=true, io=buf)
+    @test isempty(constrained_obs(String(take!(buf))))
+    @test s[:x] ≈ 2.0
+    @test s[:P] ≈ 2.0
+    @test_throws NetworkDynamics.ComponentInitError initialize_component(
+        vm_out; default_overrides=Dict(:i => 4.0, :y => 4.0, :o => 9.0),
+        constrain_obs_defaults=true, verbose=false, io=buf)
+
+    # (8) without obsrules nothing is derived, so every observable default becomes a row
+    vm_plain = VertexModel(; f=(du, u, in, p, t) -> (du[1] = in[1] - p[1] * u[1]),
+                           g=1, sym=[:u], psym=[:P1], insym=[:i], obssym=[:s],
+                           obsf=(obs, u, in, p, t) -> (obs[1] = p[1] * u[1]))
+    s = initialize_component(vm_plain; default_overrides=Dict(:u => 2.0, :i => 4.0, :s => 4.0),
+                             guess_overrides=Dict(:P1 => 1.0), constrain_obs_defaults=true,
+                             verbose=true, io=buf)
+    @test constrained_obs(String(take!(buf))) == [:s]
+    @test s[:P1] ≈ 2.0
 
     # the observable constraint is merged with the metadata and additional constraints
     vm_c = copy(vm)

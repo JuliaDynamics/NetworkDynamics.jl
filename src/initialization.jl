@@ -783,24 +783,29 @@ end
 Turn the observables in `defaults` into one `InitConstraint` `obs - value = 0`, or return
 `nothing` if none is left.
 
-An observable whose observed equations only lead back to symbols with a value cannot move
-anything, so it gets no row. Its value is checked against the other values right here instead.
-Without `:obsrules` to trace, an observable counts as fixed if it evaluates to a number on
-`defaults` alone.
+An observable which the `:obsrules` derive from the other values cannot move anything, so it
+gets no row. If the derived value contradicts the given one, init fails right here.
 """
 function observable_default_constraint(cf, defaults, provenance; t, tol, verbose, io)
     candidates = sort!([s for s in keys(defaults) if s ∈ obssym(cf)])  # deterministic row order
-    implied = get_initial_state(cf, defaults, candidates; missing_val=NaN, t)
+    isempty(candidates) && return nothing
 
-    obs = Symbol[]
+    # derive the candidates from everything else, using only the model's own equations
+    seed = Dict{Symbol,Float64}(s => v for (s, v) in defaults if s ∉ candidates)
+    isnan(t) || (seed[:t] = t)
+    # Dict of the seed plus whatever the obsrules can recover from it on the way to the candidates
+    # this is used for filtering: obs pins recoverable from seeds directly add nothing to the NLLS problem
+    derived = resolve_rules(seed, get_obsrules(cf); targets=Set(candidates)).vals
+
+    constraint_obs = Symbol[]
     broken = String[]
-    for (s, val) in zip(candidates, implied)
-        # is s full determiend by defaults + t? if so, it adds not information to the problem
-        # and is NOT kept as a constraint
-        fixed = has_obsrules(cf) ? _rooted_in_defaults(cf, s, defaults, t) : !isnan(val)
-        if !fixed
-            push!(obs, s)
-        elseif !(abs(val - defaults[s]) < tol)
+    for s in candidates
+        val = get(derived, s, NaN)
+        if !isfinite(val)
+            # keep pin for candidate since it is not full recoverable from seed
+            push!(constraint_obs, s)
+        elseif !isapprox(val, defaults[s]; atol=tol, rtol=1e-8)
+            # fully recoverable but inconsistent, error out
             push!(broken, "  $s = $(defaults[s]) ($(_obs_origin(provenance, s))), \
                            but the other values give $val")
         end
@@ -809,25 +814,18 @@ function observable_default_constraint(cf, defaults, provenance; t, tol, verbose
         throw(ComponentInitError("Observable defaults contradict the values they are computed \
                                   from:\n" * join(broken, "\n")))
     end
-    isempty(obs) && return nothing
+    isempty(constraint_obs) && return nothing
 
-    vals = [defaults[s] for s in obs]
+    vals = [defaults[s] for s in constraint_obs]
     if verbose
-        rows = [":$s &= $(_valstring(v))" for (s, v) in zip(obs, vals)]
+        rows = [":$s &= $(_valstring(v))" for (s, v) in zip(constraint_obs, vals)]
         print_aligned_group(io, "Constrain observable defaults:", rows)
     end
-    InitConstraint(obs, length(obs)) do res, u
-        for (i, s) in enumerate(obs)
+    InitConstraint(constraint_obs, length(constraint_obs)) do res, u
+        for (i, s) in enumerate(constraint_obs)
             res[i] = u[s] - vals[i]
         end
         nothing
-    end
-end
-# is s fully determined by defaults + t?
-function _rooted_in_defaults(cf, s, defaults, t)
-    settable = settable_symbols(cf)
-    all(trace_to_roots(cf, (s,), ())) do r
-        r === :t ? !isnan(t) : (r ∈ settable && haskey(defaults, r))
     end
 end
 
@@ -1244,7 +1242,7 @@ function broken_observable_defaults(cf, state=get_defaults_or_inits_dict(cf), de
         # a NaN recompute means the value cannot be verified (an unresolvable input, or a
         # time-dependent observable evaluated at t=NaN), which is not evidence of a
         # contradiction. A time-dependent observable *does* verify when init ran at a given `t`.
-        if !isnan(val) && !isapprox(val, def, atol=1e-10)
+        if !isnan(val) && !isapprox(val, def, atol=1e-10, rtol=1e-8)
             push!(broken, (sym, def, val))
         end
     end

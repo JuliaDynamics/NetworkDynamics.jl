@@ -696,42 +696,6 @@ function extend_guesses_by_formulas!(guesses, defaults, cf, formulas;
     return guesses
 end
 
-"""
-    trace_to_roots(c, syms, frontier) -> Vector{Symbol}
-
-Walk the component's `:obsrules` backwards from `syms`, to the symbols they are computed from.
-The walk stops at a settable symbol, at one of the `frontier` observables, or where no rule
-writes the symbol at all.
-
-If several rules write one symbol, it simply takes the inputs of all of them. The roots are
-therefore a superset of what the observed equations actually read.
-"""
-function trace_to_roots(@nospecialize(c::ComponentModel), syms, frontier)
-    writers = Dict{Symbol,Vector{Int}}()
-    rules = get_obsrules(c)
-    for (i, r) in enumerate(rules), s in r.outsym
-        push!(get!(writers, s, Int[]), i)
-    end
-
-    settable = settable_symbols(c)
-    roots = Symbol[]
-    seen = Set{Symbol}()
-    queue = collect(Symbol, syms)
-    while !isempty(queue)
-        s = popfirst!(queue)
-        s ∈ seen && continue
-        push!(seen, s)
-        if s ∈ settable || s ∈ frontier || !haskey(writers, s)
-            push!(roots, s)
-            continue
-        end
-        for i in writers[s], x in rules[i].sym
-            push!(queue, x)
-        end
-    end
-    roots
-end
-
 # Must run *before* the writeback, so `knowns` still holds the value each row reports as "(was
 # …)". Two groups: what the user's formulas asserted, and what the model's own equations
 # determined on the way — the latter is new with the graph.
