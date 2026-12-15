@@ -245,39 +245,8 @@ end
 # observables the formula happens to mention.
 function _formula_io(@nospecialize(c::ComponentModel), @nospecialize(f), am, pinned=Set{Symbol}())
     writes = unique!([canonicalize(am, s) for s in f.outsym])
-    reads = _trace_to_roots(c, [canonicalize(am, s) for s in f.sym], pinned)
+    reads = trace_to_roots(c, [canonicalize(am, s) for s in f.sym], pinned)
     (; writes, reads, seeds=_lazy_seeds(f))
-end
-
-# The backwards walk. It stops wherever a value could actually sit: a settable symbol, one of the
-# `frontier` observables, or something no rule computes at all.
-#
-# For display only, so it is sloppier than the executor: if several rules write one observable it
-# simply takes all of their inputs.
-function _trace_to_roots(@nospecialize(c::ComponentModel), syms, frontier)
-    writers = Dict{Symbol,Vector{Int}}()
-    rules = get_obsrules(c)
-    for (i, r) in enumerate(rules), s in r.outsym
-        push!(get!(writers, s, Int[]), i)
-    end
-
-    settable = settable_symbols(c)
-    roots = Symbol[]
-    seen = Set{Symbol}()
-    queue = collect(Symbol, syms)
-    while !isempty(queue)
-        s = popfirst!(queue)
-        s ∈ seen && continue
-        push!(seen, s)
-        if s ∈ settable || s ∈ frontier || !haskey(writers, s)
-            push!(roots, s)
-            continue
-        end
-        for i in writers[s], x in rules[i].sym
-            push!(queue, x)
-        end
-    end
-    roots
 end
 
 # Observables a set of formulas writes, canonically named. These have no slot of their own, the
