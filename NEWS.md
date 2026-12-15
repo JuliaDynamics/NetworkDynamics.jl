@@ -20,6 +20,7 @@
   symbol lists in its errors are cut after 5 entries.
 - `constrain_obs_defaults=true` also constrains observables written by init formulas. An observable
   which the other values already fix gets no constraint, it is checked before the solve instead.
+- Fix: `alg_kwargs` of `initialize_component` now reach the default solver algorithm
 
 [#460]: https://github.com/JuliaDynamics/NetworkDynamics.jl/pull/460
 [#461]: https://github.com/JuliaDynamics/NetworkDynamics.jl/pull/461

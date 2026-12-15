@@ -512,7 +512,7 @@ end
                          tol=1e-10,
                          residual=nothing,
                          alg_kwargs=(;),
-                         alg=nothing, # defaults to NetworkDynamics.default_compinit_alg(alg_kwargs...), mainly FastShortcutNLLSPolyalg
+                         alg=nothing, # defaults to NetworkDynamics.default_compinit_alg(; alg_kwargs...), mainly FastShortcutNLLSPolyalg
                          solve_kwargs=(;),
                          io=stdout,
                          kwargs...)
@@ -548,7 +548,7 @@ The function solves a nonlinear problem to find values for all free variables/pa
 - `alg_kwargs=(;)`: Additional keyword arguments passed to the nonlinear solver algorithm constructor
 - `alg=nothing`:
 
-   Nonlinear solver algorithm. If nothing, gets set to `NetworkDynamics.default_compinit_alg(alg_kwargs...)`,
+   Nonlinear solver algorithm. If nothing, gets set to `NetworkDynamics.default_compinit_alg(; alg_kwargs...)`,
    which is `FastShortcutNLLSPolyalg` with QR factorization. If this fails or stalls, it is automatically
    retried with residual rescaling (Jacobian row norms) to improve convergence for ill-conditioned problems.
    The best solution (by unscaled residual norm) is kept.
@@ -601,7 +601,7 @@ function initialize_component(cf;
     bounds   = isnothing(bounds)   ? get_bounds_dict(cf)   : bounds
 
     if isnothing(alg)
-        alg = default_compinit_alg(alg_kwargs...)
+        alg = default_compinit_alg(; alg_kwargs...)
     end
 
     if !isempty(kwargs) && warn
@@ -1800,7 +1800,7 @@ function _solve_scaled(prob::NonlinearLeastSquaresProblem, alg, args...; kwargs.
     return SciMLBase.build_solution(prob, alg, sol.u, resid; retcode=sol.retcode, stats=sol.stats)
 end
 
-function default_compinit_alg(alg_kwargs...)
+function default_compinit_alg(; alg_kwargs...)
     FastShortcutNLLSPolyalg(;
         linsolve=QRFactorization(),
         autodiff=AutoForwardDiff(),

@@ -1552,6 +1552,17 @@ end
     @test init_with_vjp(AutoReverseDiff()) < 1e-8
 end
 
+@testset "alg_kwargs reach the default algorithm" begin
+    vf = Lib.dqbus_swing()
+    set_default!(vf, :i_r, 1.0)
+    set_default!(vf, :i_i, 0.1)
+
+    s0 = initialize_component(vf; verbose=false)
+    s1 = initialize_component(vf; verbose=false, alg_kwargs=(; linsolve=nothing))
+    @test all(isapprox(s0[k], s1[k]; atol=1e-8) for k in keys(s0))
+    @test_throws MethodError initialize_component(vf; verbose=false, alg_kwargs=(; not_a_kwarg=1))
+end
+
 @testset "jacobian-row-scaled residual fallback" begin
     using ForwardDiff
     using LinearAlgebra: norm
