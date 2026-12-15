@@ -1710,11 +1710,34 @@ end
     set_mtk_defaults(sys, defaults)
 end
 
+@component function MaskedObs(; name, defaults...)
+    vars = @variables begin
+        u(t), [description="node voltage", output=true, guess=1.5]
+        i(t), [description="network current", input=true]
+        s(t)
+    end
+    params = @parameters begin
+        P1, [guess=1]
+        P2, [guess=1]
+    end
+    eqs = [
+        s ~ ifelse(u > 1, P2, 0.0)
+        Dt(u) ~ i - P1 * u
+    ]
+    sys = System(eqs, t, vars, params; name)
+    set_mtk_defaults(sys, defaults)
+end
+
 @testset "defaults on observables as init constraints" begin
     # two injections into one node: only their sum is fixed by the node equation, so P1/P2 are
     # underdetermined. i1/i2 are observables the obs rules cannot invert (bilinear in P and u).
     vm = VertexModel(TwoInjObs(name=:twoinj), [:i], [:u])
     overrides = Dict(:u => 2.0, :i => 3.0, :i1 => 1.0)
+    # the observables a verbose init log lists as constraint rows
+    function constrained_obs(out)
+        m = match(r"Constrain observable defaults:\n((?:   - .*\n)*)", out)
+        isnothing(m) ? Symbol[] : [Symbol(r[1]) for r in eachmatch(r":(\S+) ", m[1])]
+    end
 
     # (1) the override on i1 fixes the split
     buf = IOBuffer()
@@ -1723,7 +1746,7 @@ end
     out = String(take!(buf))
     @test s[:P1] ≈ 0.5
     @test s[:P2] ≈ 1.0
-    @test contains(out, "Constrain observable defaults")
+    @test constrained_obs(out) == [:i1]
     @test !contains(out, "differ from their specified values")
 
     # by default the override is only checked afterwards
@@ -1738,22 +1761,23 @@ end
     @test get_init(vm_mut, :P1) ≈ 0.5
     @test get_default(vm_mut, :i1) == 1.0
 
-    # (2) an init formula using i1 fixes P1 itself, the constraint stays and is consistent
+    # (2) an init formula using i1 fixes P1 itself, then i1 is fixed too and needs no row
     f = @initformula :P1 = :i1 / :u
     s = initialize_component(vm; default_overrides=overrides, additional_initformula=f,
                              constrain_obs_defaults=true, verbose=true, io=buf)
     out = String(take!(buf))
+    @test isempty(constrained_obs(out))
     @test s[:P1] ≈ 0.5
     @test s[:P2] ≈ 1.0
     @test !contains(out, "differ from their specified values")
 
-    # a formula reading i1 but writing only a pin (an observable) fixes nothing, so the
-    # constraint is still needed
+    # a formula reading i1 but writing only a pin (an observable) fixes nothing, both
+    # observables become constraints
     f = @initformula :i2 = :i - :i1
     s = initialize_component(vm; default_overrides=overrides, additional_initformula=f,
                              constrain_obs_defaults=true, verbose=true, io=buf)
     out = String(take!(buf))
-    @test contains(out, "Constrain observable defaults")
+    @test constrained_obs(out) == [:i1, :i2]
     @test s[:P1] ≈ 0.5
     @test s[:P2] ≈ 1.0
     @test !contains(out, "differ from their specified values")
@@ -1763,6 +1787,7 @@ end
     s = initialize_component(vm; default_overrides=overrides, additional_initformula=f,
                              constrain_obs_defaults=true, verbose=true, io=buf)
     out = String(take!(buf))
+    @test constrained_obs(out) == [:i1]
     @test s[:P1] ≈ 0.4
     @test s[:P2] ≈ 1.1
     @test !contains(out, "differ from their specified values")
@@ -1773,14 +1798,76 @@ end
     s = initialize_component(vm_meta; default_overrides=Dict(:u => 2.0, :i => 3.0),
                              constrain_obs_defaults=true, verbose=true, io=buf)
     out = String(take!(buf))
-    @test contains(out, "Constrain observable defaults")
+    @test constrained_obs(out) == [:i1]
     @test s[:P1] ≈ 0.5
     @test !contains(out, "differ from their specified values")
 
     # an override with nothing removes it, then there is nothing to constrain
     s = initialize_component(vm_meta; default_overrides=Dict(:u => 2.0, :i => 3.0, :i1 => nothing),
                              constrain_obs_defaults=true, verbose=true, io=buf)
-    @test !contains(String(take!(buf)), "Constrain observable defaults")
+    @test isempty(constrained_obs(String(take!(buf))))
+
+    # (4) a pin alone, without any default on an observable, is constrained as well
+    base = Dict(:u => 2.0, :i => 3.0)
+    for f in (@initformula(:i1 = :i / 3), @initformula(weak=true, :i1 = :i / 3))
+        s = initialize_component(vm; default_overrides=base, additional_initformula=f,
+                                 constrain_obs_defaults=true, verbose=true, io=buf)
+        out = String(take!(buf))
+        @test constrained_obs(out) == [:i1]
+        @test s[:P1] ≈ 0.5
+        @test s[:P2] ≈ 1.0
+        @test !contains(out, "differ from their specified values")
+    end
+    # without the keyword the pin is only checked afterwards
+    s_off = initialize_component(vm; default_overrides=base, verbose=false, io=buf,
+                                 additional_initformula=@initformula(:i1 = :i / 3))
+    @test !(s_off[:P1] ≈ 0.5)
+    @test contains(String(take!(buf)), "pinned by InitFormula")
+
+    # (5) an observable the other values already fix gets no row. Here P1 and u fix i1, which
+    # the walk derives but does not keep, so only the pin on i2 is left.
+    fixed = Dict(:u => 2.0, :i => 3.0, :P1 => 0.5)
+    f = @initformula :i2 = :i - :i1
+    s = initialize_component(vm; default_overrides=fixed, additional_initformula=f,
+                             constrain_obs_defaults=true, verbose=true, io=buf)
+    @test constrained_obs(String(take!(buf))) == [:i2]
+    @test s[:P2] ≈ 1.0
+    # a matching default on i1 is checked but gets no row either
+    s = initialize_component(vm; default_overrides=Dict(fixed..., :i1 => 1.0),
+                             constrain_obs_defaults=true, verbose=true, io=buf)
+    @test isempty(constrained_obs(String(take!(buf))))
+    @test s[:P2] ≈ 1.0
+    # a weak formula on i1 yields to the derived value and is neither a row nor a contradiction
+    f = @initformula weak=true :i1 = 0.4 * :u
+    s = initialize_component(vm; default_overrides=fixed, additional_initformula=f,
+                             constrain_obs_defaults=true, verbose=true, io=buf)
+    @test isempty(constrained_obs(String(take!(buf))))
+    @test s[:P2] ≈ 1.0
+    # a strong one which contradicts it fails before the solve
+    f = @initformula :i1 = 0.4 * :u
+    @test_throws NetworkDynamics.ComponentInitError initialize_component(
+        vm; default_overrides=fixed, additional_initformula=f, constrain_obs_defaults=true,
+        verbose=false, io=buf)
+
+    # a formula overwriting an observable default is named as such in the warning
+    initialize_component(vm; default_overrides=overrides, verbose=false, io=buf,
+                         additional_initformula=@initformula(:i1 = 0.4 * :u))
+    out = String(take!(buf))
+    @test contains(out, "pinned by InitFormula: 0.8")
+
+    # (6) the decision follows the observed equations, not a NaN probe: with u unknown,
+    # ifelse(NaN > 1, P2, 0) evaluates to 0 although s depends on u
+    vm_masked = VertexModel(MaskedObs(name=:masked), [:i], [:u])
+    s = initialize_component(vm_masked; default_overrides=Dict(:i => 4.0, :P1 => 2.0, :s => 3.0),
+                             constrain_obs_defaults=true, verbose=true, io=buf)
+    @test constrained_obs(String(take!(buf))) == [:s]
+    @test s[:u] ≈ 2.0
+    @test s[:P2] ≈ 3.0
+    # with u given, s is fixed by the other values
+    initialize_component(vm_masked; default_overrides=Dict(:u => 2.0, :i => 4.0, :P1 => 2.0,
+                                                           :P2 => 3.0, :s => 3.0),
+                         constrain_obs_defaults=true, verbose=true, io=buf)
+    @test isempty(constrained_obs(String(take!(buf))))
 
     # the observable constraint is merged with the metadata and additional constraints
     vm_c = copy(vm)
@@ -1804,11 +1891,13 @@ end
                          verbose=false, io=buf)
     @test !contains(String(take!(buf)), "differ from their specified values")
 
-    # without free variables the constraint still enters the residual check
+    # without free variables the observable is still checked, without a row
     full = Dict(:u => 2.0, :i => 3.0, :P1 => 0.5, :P2 => 1.0, :i1 => 1.0)
     initialize_component(vm; default_overrides=full, constrain_obs_defaults=true,
                          verbose=true, io=buf)
-    @test contains(String(take!(buf)), "No free variables")
+    out = String(take!(buf))
+    @test contains(out, "No free variables")
+    @test isempty(constrained_obs(out))
     full[:i1] = 1.001
     @test_throws NetworkDynamics.ComponentInitError initialize_component(
         vm; default_overrides=full, constrain_obs_defaults=true, verbose=false, io=buf)

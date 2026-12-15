@@ -534,8 +534,8 @@ The function solves a nonlinear problem to find values for all free variables/pa
 - `additional_guessformula`: Additional guess formulas to apply beyond those in component metadata.
   GuessFormulas compute improved initial guesses for free variables, improving solver convergence.
 - `additional_initconstraint`: Additional initialization constraints to apply beyond those in component metadata
-- `constrain_obs_defaults`: Set to `true` to add the defaults on observables as init constraints.
-  By default they are only checked after the solve. Observables only written by init formulas stay checks.
+- `constrain_obs_defaults`: Set to `true` to add the defaults on observables as init constraints,
+  including observables written by init formulas. By default they are only checked after the solve.
 - `verbose`: Whether to print information during initialization
 - `warn`: Whether to print warnings during initialization (default: `true`)
 - `apply_bound_transformation`: Whether to apply bound-conserving transformations
@@ -647,8 +647,8 @@ function initialize_component(cf;
 
     metadata_constraint = has_initconstraint(cf) ? get_initconstraints(cf) : nothing
     combined_constraint = merge_initconstraints(metadata_constraint, additional_initconstraint)
-    if constrain_obs_defaults && !isempty(pre_formula_obs)
-        obs_constraint = observable_default_constraint(pre_formula_obs, defaults; verbose, io)
+    if constrain_obs_defaults
+        obs_constraint = observable_default_constraint(cf, defaults, provenance; t, tol, verbose, io)
         combined_constraint = merge_initconstraints(combined_constraint, obs_constraint)
     end
 
@@ -760,11 +760,8 @@ function initialize_component(cf;
     # Check for broken observable defaults. This also verifies pinned observables: the
     # value a formula asserted must agree with what the final state actually produces,
     # otherwise the back-init recipe contradicts the model equations.
-    # Constrained observables were already part of the residual check above.
-    if constrain_obs_defaults
-        filter!(p -> p.first ∉ pre_formula_obs, observable_defaults)
-    end
-    if !isempty(observable_defaults) && warn
+    # With constrain_obs_defaults, every observable was already checked before or by the solve.
+    if !constrain_obs_defaults && !isempty(observable_defaults) && warn
         broken_obs = broken_observable_defaults(cf, init_state, observable_defaults; t)
         if !isempty(broken_obs)
             broken_msgs = map(broken_obs) do (sym, def, val)
@@ -781,14 +778,39 @@ function initialize_component(cf;
 end
 
 """
-    observable_default_constraint(pre_formula_obs, defaults; verbose, io)
+    observable_default_constraint(cf, defaults, provenance; t, tol, verbose, io)
 
-Turn the observables which had a default before the init formulas into one `InitConstraint`
-`obs - value = 0`. The value is taken from `defaults` after the formulas, so a formula which
-overwrote the default sets the target.
+Turn the observables in `defaults` into one `InitConstraint` `obs - value = 0`, or return
+`nothing` if none is left.
+
+An observable whose observed equations only lead back to symbols with a value cannot move
+anything, so it gets no row. Its value is checked against the other values right here instead.
+Without `:obsrules` to trace, an observable counts as fixed if it evaluates to a number on
+`defaults` alone.
 """
-function observable_default_constraint(pre_formula_obs, defaults; verbose=false, io=stdout)
-    obs = sort!(collect(pre_formula_obs))  # deterministic row order
+function observable_default_constraint(cf, defaults, provenance; t, tol, verbose, io)
+    candidates = sort!([s for s in keys(defaults) if s ∈ obssym(cf)])  # deterministic row order
+    implied = get_initial_state(cf, defaults, candidates; missing_val=NaN, t)
+
+    obs = Symbol[]
+    broken = String[]
+    for (s, val) in zip(candidates, implied)
+        # is s full determiend by defaults + t? if so, it adds not information to the problem
+        # and is NOT kept as a constraint
+        fixed = has_obsrules(cf) ? _rooted_in_defaults(cf, s, defaults, t) : !isnan(val)
+        if !fixed
+            push!(obs, s)
+        elseif !(abs(val - defaults[s]) < tol)
+            push!(broken, "  $s = $(defaults[s]) ($(_obs_origin(provenance, s))), \
+                           but the other values give $val")
+        end
+    end
+    if !isempty(broken)
+        throw(ComponentInitError("Observable defaults contradict the values they are computed \
+                                  from:\n" * join(broken, "\n")))
+    end
+    isempty(obs) && return nothing
+
     vals = [defaults[s] for s in obs]
     if verbose
         rows = [":$s &= $(_valstring(v))" for (s, v) in zip(obs, vals)]
@@ -799,6 +821,13 @@ function observable_default_constraint(pre_formula_obs, defaults; verbose=false,
             res[i] = u[s] - vals[i]
         end
         nothing
+    end
+end
+# is s fully determined by defaults + t?
+function _rooted_in_defaults(cf, s, defaults, t)
+    settable = settable_symbols(cf)
+    all(trace_to_roots(cf, (s,), ())) do r
+        r === :t ? !isnan(t) : (r ∈ settable && haskey(defaults, r))
     end
 end
 
