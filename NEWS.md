@@ -13,6 +13,11 @@
   in `NWState(nw)` ([#460]).
 - `set_mtk_defaults` (and with it `@cached_component`) converts values with DynamicQuantities
   units to the unit declared on the symbol and strips them, like `@mtkmodel` does ([#461]).
+- New option `NWState(nw; guess=:states)`: guesses fill the states only, parameters keep their
+  default or stay `NaN`. This is useful for `find_fixpoint` such that guesses on parameters don't
+  end up as "fixed" in the fixpoint (the method does not vary parameters).
+- `find_fixpoint` throws right away when the start contains `NaN` states and names them. The
+  symbol lists in its errors are cut after 5 entries.
 
 [#460]: https://github.com/JuliaDynamics/NetworkDynamics.jl/pull/460
 [#461]: https://github.com/JuliaDynamics/NetworkDynamics.jl/pull/461

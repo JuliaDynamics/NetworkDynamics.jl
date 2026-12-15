@@ -150,6 +150,9 @@ A component with an init snapshot (from `writeback=:snapshot`, see
     to fill remaining symbols. Inputs are looked up from defaults first, then
     guesses. Formulas whose inputs are still undefined are skipped.
 
+`guess=:states` does the same as `guess=true`, but the guesses only fill states. Parameters
+keep their default or formula value, or stay `NaN`.
+
 Values and formulas are canonicalized first, so it does not matter which member of an
 alias class a `default`/`guess` was written against, nor whether a formula targets an alias
 or reads an observable. Note that no time is available here: a formula reading an
@@ -192,6 +195,9 @@ end
 # class a value was written against should not decide whether it survives the `valid_keys`
 # filter below. Does nothing without an aliasmap.
 function _get_appropriate_dict(cidx, cm; guess, apply_formulas, verbose, additional_initformula=nothing)
+    if !(guess isa Bool || guess === :states)
+        throw(ArgumentError("guess must be true, false or :states, got $(repr(guess))."))
+    end
     am = get_aliasmap(cm)
     # states and parameters: all an `NWState` can hold, hence both what the passes below aim at
     # and what survives the filter at the end
@@ -215,7 +221,7 @@ function _get_appropriate_dict(cidx, cm; guess, apply_formulas, verbose, additio
         extend_knowns_by_formulas!(defaults, cm, combined_initf;
                                    am, targets=valid_keys, error_unresolvable=false, verbose)
     end
-    if guess
+    if guess !== false
         guesses = canonicalize_valuedict(am, get_guesses_dict(cm); what=:guess, on_conflict=:keepfirst, verbose)
         if apply_formulas
             guessf = has_guessformula(cm) ? get_guessformulas(cm) : nothing
@@ -224,6 +230,8 @@ function _get_appropriate_dict(cidx, cm; guess, apply_formulas, verbose, additio
             extend_guesses_by_formulas!(guesses, defaults, cm, guessf;
                                         am, targets=valid_keys, error_unresolvable=false, verbose)
         end
+        # guesses of parameters may feed the formulas above, but never land in the state
+        guess === :states && filter!(p -> p.first ∈ sym(cm), guesses)
         defaults = merge(guesses, defaults) # defaults overwrite guesses
     end
     # this filter is also what discards the init-time scratch values of pinned observables
