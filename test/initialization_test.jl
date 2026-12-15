@@ -1896,9 +1896,12 @@ end
     @test isempty(constrained_obs(String(take!(buf))))
     @test s[:x] ≈ 2.0
     @test s[:P] ≈ 2.0
-    @test_throws NetworkDynamics.ComponentInitError initialize_component(
-        vm_out; default_overrides=Dict(:i => 4.0, :y => 4.0, :o => 9.0),
-        constrain_obs_defaults=true, verbose=false, io=buf)
+    err = try
+        initialize_component(vm_out; default_overrides=Dict(:i => 4.0, :y => 4.0, :o => 9.0),
+                             constrain_obs_defaults=true, verbose=false, io=buf)
+    catch e; e; end
+    @test err isa NetworkDynamics.ComponentInitError
+    @test contains(sprint(showerror, err), "contradict")
 
     # (8) without obsrules nothing is derived, so every observable default becomes a row
     vm_plain = VertexModel(; f=(du, u, in, p, t) -> (du[1] = in[1] - p[1] * u[1]),
