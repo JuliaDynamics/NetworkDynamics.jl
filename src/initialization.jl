@@ -23,6 +23,11 @@ equation `f(u, p, t) = 0`, where `f` represents the network's right-hand side fu
 This is a convenience wrapper around `SteadyStateProblem` from the SciML ecosystem that
 constructs and solves the steady state problem, returning the solution as an `NWState`.
 
+Unlike [`initialize_component`](@ref), this function holds **all parameters fixed** and
+leaves **all states free**. `default` and `guess` metadata only fill the start point; they do
+not decide what is held. With the default start point, a parameter that only has a guess is
+held at that guess; start from `NWState(nw; guess=:states)` to avoid that.
+
 ## Arguments
 - `nw::Network`: The network dynamics to find a fixed point for
 - `x0`: Initial guess for the state variables. Can be:
