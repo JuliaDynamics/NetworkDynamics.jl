@@ -266,7 +266,8 @@ function generate_io_function_cached(sys, inputss, outputss; verbose=false, mtkc
     end
     # the containers which end up in the component are not shared with the cache
     fresh = map(copy, (; gen.obsrules, gen.aliasmap, gen.observed, gen.equations,
-                         gen.full_equations, gen.outputeqs, gen.full_outputeqs, gen.mass_matrix))
+                         gen.full_equations, gen.outputeqs, gen.full_outputeqs,
+                         gen.eqsyms, gen.outputeqsyms, gen.mass_matrix))
     (; gen..., fresh...)
 end
 

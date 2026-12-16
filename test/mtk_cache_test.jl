@@ -31,7 +31,7 @@ end
 function model_diff(a, b)
     d = Symbol[]
     for fn in (:name, :sym, :psym, :obssym, :insym, :outsym, :mass_matrix, :ff, :aliasmap,
-               :extin, :_outsym_flat, :_obssym_all, :symmetadata)
+               :extin, :_outsym_flat, :_obssym_all, :_settable, :symmetadata)
         isequal(getfield(a, fn), getfield(b, fn)) || push!(d, fn)
     end
     for fn in (:f, :g, :obsf)

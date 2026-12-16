@@ -187,7 +187,8 @@ function initialization_problem(cf::T,
     defaults,
     guesses,
     bounds,
-    initconstraint=nothing;
+    constraints::Vector{InitConstraint}=InitConstraint[];
+    tol=1e-10,
     t=NaN,
     apply_bound_transformation=true,
     verbose=true,
@@ -227,11 +228,16 @@ function initialization_problem(cf::T,
     # count free variables and equations
     Nfree = mapreduce(sum, +, outfree_ms) + sum(ufree_m) + mapreduce(sum, +, infree_ms) + sum(pfree_m)
 
+    # some conditions are trivial: they only depend on symbols with known values. Trivial
+    # InitConstraints are dropped, trivial rows in f and g we just count
+    nontriv_constraints, Ntrivial = prune_trivial_conditions(cf, constraints, defaults; t, tol, verbose, io)
+    fused_constraint = fuse_initconstraints(nontriv_constraints)
+
     # return "fake NonlinearProblem" if no free variables
-    iszero(Nfree) && return ((; u0=[]), identity)
+    iszero(Nfree) && return ((; u0=[]), identity, fused_constraint)
 
     # check for additonal equations
-    additional_Neqs = isnothing(initconstraint) ? 0 : dim(initconstraint)
+    additional_Neqs = dim(fused_constraint)
 
     Neqs = dim(cf) + mapreduce(length, +, outfree_ms) + additional_Neqs
 
@@ -338,7 +344,7 @@ function initialization_problem(cf::T,
     pcache = DiffCache(zeros(pdim(cf)), chunksize)
 
     # generate a function to apply the additional constraints
-    additional_cf = prep_initiconstraint(cf, initconstraint, chunksize) #is noop for add_c == nothing
+    additional_cf = prep_initiconstraint(cf, fused_constraint, chunksize)
 
     fz = (dunl, unl, _) -> begin
         # apply the bound conserving transformation
@@ -398,17 +404,24 @@ function initialization_problem(cf::T,
 
     freevar_rows = [":$sym &(guess=$(str_significant(guess; sigdigits=5, phantom_minus=true)))"
                     for (sym, guess) in zip(freesym, uguess)]
-    if Neqs == Nfree
-        verbose && print_aligned_group(io, "Initialization problem is fully constrained. \
-                                             Created NonlinearLeastSquaresProblem for:", freevar_rows)
-    elseif Neqs > Nfree
-        verbose && print_aligned_group(io, "Initialization problem is overconstrained \
-                                             ($Nfree vars for $Neqs equations). Created \
+    # a row without a free variable is in the residual, but it is no equation for the unknowns
+    Ncounted = Neqs - Ntrivial
+    counts = "$Nfree vars for $Ncounted equations"
+    if Ncounted == Nfree
+        verbose && print_aligned_group(io, "Initialization problem is fully constrained \
+                                             ($counts). Created \
                                              NonlinearLeastSquaresProblem for:", freevar_rows)
-    else
-        printstyled(io, " - WARNING: Initialization problem is underconstrained ($Nfree vars \
-                         for $Neqs equations). Created NonlinearLeastSquaresProblem for:\n"; color=:yellow)
+    elseif Ncounted > Nfree
+        verbose && print_aligned_group(io, "Initialization problem is overconstrained \
+                                             ($counts). Created \
+                                             NonlinearLeastSquaresProblem for:", freevar_rows)
+    elseif verbose
+        printstyled(io, " - WARNING: Initialization problem is underconstrained ($counts). \
+                         Created NonlinearLeastSquaresProblem for:\n"; color=:yellow)
         print_aligned_rows(io, freevar_rows)
+    else
+        printstyled(io, " - WARNING: Initialization problem is underconstrained \
+                         ($counts).\n"; color=:yellow)
     end
 
     # check rhs of system for obvious problems
@@ -449,7 +462,7 @@ function initialization_problem(cf::T,
         throw(ComponentInitError(String(take!(io))))
     end
 
-    (NonlinearLeastSquaresProblem(nlf, uguess), boundT!)
+    (NonlinearLeastSquaresProblem(nlf, uguess), boundT!, fused_constraint)
 end
 function _overwrite_at_mask!(target, mask, source, range)
     src_v = view(source, range)
@@ -459,6 +472,116 @@ function _overwrite_at_mask!(target, mask, source, range)
             target[i] = src_v[j]
             j += 1
         end
+    end
+end
+
+# Find what the known values already settle: constraints which hold for them are dropped, if one
+# can never hold the init fails right here. Rows of f and g without a free variable are only
+# counted. Returns the constraints which are left and that count.
+function prune_trivial_conditions(cf, constraints, defaults; t, tol, verbose, io)
+    known = _known_values(cf, constraints, defaults; t)
+    kept = InitConstraint[]
+    dropped = InitConstraint[]
+    broken = InitConstraint[]
+    for c in constraints
+        if !all(s -> isfinite(get(known, s, NaN)), c.sym)
+            push!(kept, c)
+        elseif _holds(c, known; tol) || _holds_scaled(c, known; tol)
+            push!(dropped, c)
+        else
+            push!(broken, c)
+        end
+    end
+    if !isempty(broken)
+        rows = map(broken) do c
+            if c isa InitConstraint{ObservePin}
+                pin = c.f
+                pinned = str_significant(pin.val; sigdigits=5)
+                derived = str_significant(known[pin.sym]; sigdigits=5)
+                "  pinned observable $(repr(pin.sym)) = $pinned, but the other values give $derived"
+            else
+                res = str_significant.(_constant_residual(c, known); sigdigits=5)
+                resstr = length(res) == 1 ? only(res) : "[" * join(res, ", ") * "]"
+                vals = join(("$s = $(str_significant(known[s]; sigdigits=5))" for s in c.sym), ", ")
+                "  $(_oneline(c)) evaluates to $resstr ($vals)"
+            end
+        end
+        throw(ComponentInitError("InitConstraints are fully determined by fixed symbols but not \
+                                  zero:\n" * join(rows, "\n")))
+    end
+
+    Ntrivial = count_trivial_rows(cf, defaults; t)
+    if verbose
+        rows = String[]
+        # name the constraints on a single symbol, only count the others
+        single = unique!([repr(only(c.sym)) for c in dropped if length(c.sym) == 1])
+        Nmulti = count(c -> length(c.sym) != 1, dropped)
+        isempty(single) || push!(rows, "drop trivial constraint on $(join(single, ", "))")
+        if Nmulti > 0
+            N, constraints_str = maybe_plural(Nmulti, "constraint")
+            push!(rows, "drop $N trivial $constraints_str on multiple variables")
+        end
+        if Ntrivial > 0
+            push!(rows, "$Ntrivial component $(Ntrivial == 1 ? "equation contains" : "equations contain") \
+                         no free variable")
+        end
+        print_aligned_group(io, "Checked for trivial init conditions:", rows)
+    end
+    kept, Ntrivial
+end
+# The values the constraints can be checked against: every settable symbol with a default, plus
+# the observables which the `:obsrules` derive from them. A default on an observable itself is not
+# taken as known, so the result holds what the other values say about it.
+function _known_values(cf, constraints, defaults; t)
+    settable = settable_symbols(cf)
+    seed = Dict{Symbol,Float64}(s => v for (s, v) in defaults if s ∈ settable)
+    isnan(t) || (seed[:t] = t)
+
+    reads_observable = any(c -> !all(∈(settable), c.sym), constraints)
+    if !reads_observable
+        seed
+    else
+        # a rule writing a settable symbol would fix a free variable of the solve, so only the
+        # rules for observables run here
+        rules = filter(r -> isdisjoint(r.outsym, settable), get_obsrules(cf))
+        isempty(rules) ? seed : resolve_rules(seed, rules).vals
+    end
+end
+_holds(c, known; tol) = all(r -> abs(r) <= tol, _constant_residual(c, known))
+function _holds_scaled(c, known; tol)
+    x = Float64[known[s] for s in c.sym]
+    res = zeros(dim(c))
+    J = ForwardDiff.jacobian((res, x) -> c.f(res, SymbolicView(x, Tuple(c.sym))), res, x)
+    # same scaling as the residual check after the solve, plus a relative tolerance
+    limit = max.(tol .* _row_scales(J), 1e-8 .* (abs.(J) * abs.(x)))
+    all(abs.(_constant_residual(c, known)) .<= limit)
+end
+function _constant_residual(c, known)
+    res = fill(NaN, dim(c))
+    c.f(res, SymbolicView(Float64[known[s] for s in c.sym], Tuple(c.sym)))
+    res
+end
+function _oneline(c)
+    if isnothing(c.prettyprint)
+        "InitConstraint on $(join(repr.(c.sym), ", "))"
+    else
+        join(strip.(split(c.prettyprint, '\n')[2:end-1]), "; ")
+    end
+end
+
+# The number of rows of f and g without a free variable, by the symbols of their full equations.
+# Only a component compiled from MTK carries those, without them no row counts.
+function count_trivial_rows(cf, defaults; t)
+    (has_metadata(cf, :eqsyms) && has_metadata(cf, :outputeqsyms)) || return 0
+    eqsyms = get_metadata(cf, :eqsyms)::Vector{Vector{Symbol}}
+    outputeqsyms = get_metadata(cf, :outputeqsyms)::Vector{Vector{Symbol}}
+    # a model rebuilt around the same metadata, e.g. by `ff_to_constraint`, has other rows
+    if length(eqsyms) == dim(cf) && length(outputeqsyms) == sum(outdim_normalized(cf))
+        isfixed = s -> haskey(defaults, s) || (s === :t && !isnan(t))
+        istrivial = syms -> all(isfixed, syms)
+        count(istrivial, eqsyms) + count(istrivial, outputeqsyms)
+    else
+        0
     end
 end
 
@@ -512,7 +635,7 @@ end
                          tol=1e-10,
                          residual=nothing,
                          alg_kwargs=(;),
-                         alg=nothing, # defaults to NetworkDynamics.default_compinit_alg(alg_kwargs...), mainly FastShortcutNLLSPolyalg
+                         alg=nothing, # defaults to NetworkDynamics.default_compinit_alg(; alg_kwargs...), mainly FastShortcutNLLSPolyalg
                          solve_kwargs=(;),
                          io=stdout,
                          kwargs...)
@@ -534,8 +657,8 @@ The function solves a nonlinear problem to find values for all free variables/pa
 - `additional_guessformula`: Additional guess formulas to apply beyond those in component metadata.
   GuessFormulas compute improved initial guesses for free variables, improving solver convergence.
 - `additional_initconstraint`: Additional initialization constraints to apply beyond those in component metadata
-- `constrain_obs_defaults`: Set to `true` to add the defaults on observables as init constraints.
-  By default they are only checked after the solve. Observables only written by init formulas stay checks.
+- `constrain_obs_defaults`: Set to `true` to add the defaults on observables as init constraints,
+  including observables written by init formulas. By default they are only checked after the solve.
 - `verbose`: Whether to print information during initialization
 - `warn`: Whether to print warnings during initialization (default: `true`)
 - `apply_bound_transformation`: Whether to apply bound-conserving transformations
@@ -548,8 +671,8 @@ The function solves a nonlinear problem to find values for all free variables/pa
 - `alg_kwargs=(;)`: Additional keyword arguments passed to the nonlinear solver algorithm constructor
 - `alg=nothing`:
 
-   Nonlinear solver algorithm. If nothing, gets set to `NetworkDynamics.default_compinit_alg(alg_kwargs...)`,
-   which is `FastShortcutNLLSPolyalg` with QR factorization. If this fails or stalls, it is automatically
+   Nonlinear solver algorithm. If nothing, gets set to `NetworkDynamics.default_compinit_alg(; alg_kwargs...)`,
+   which is `FastShortcutNLLSPolyalg` with pivoted QR factorization. If this fails or stalls, it is automatically
    retried with residual rescaling (Jacobian row norms) to improve convergence for ill-conditioned problems.
    The best solution (by unscaled residual norm) is kept.
    The `vjp_autodiff` is selected automatically via `pick_init_vjp_autodiff()`, which prefers `AutoReverseDiff()` and falls back to `AutoFiniteDiff()`.
@@ -601,7 +724,7 @@ function initialize_component(cf;
     bounds   = isnothing(bounds)   ? get_bounds_dict(cf)   : bounds
 
     if isnothing(alg)
-        alg = default_compinit_alg(alg_kwargs...)
+        alg = default_compinit_alg(; alg_kwargs...)
     end
 
     if !isempty(kwargs) && warn
@@ -633,25 +756,32 @@ function initialize_component(cf;
     bounds   = _merge_overrides(bounds, bound_overrides)
 
     metadata_initformulas = has_initformula(cf) ? get_initformulas(cf) : nothing
-    combined_initformulas = collect_formulas(metadata_initformulas, additional_initformula)
+    combined_initformulas = collect_as(InitFormula, metadata_initformulas, additional_initformula)
 
-    # observables with a default before the formula pass; they get a different warning,
-    # or an init constraint via opt-in
-    pre_formula_obs = Set(s for s in keys(defaults) if s ∈ obssym(cf))
-
-    # seed `defaults` (default-only here) with everything the resolution graph derives
-    extend_knowns_by_formulas!(defaults, cf, combined_initformulas; am, t, verbose, io)
+    # seed `defaults` (default-only here) with everything the resolution graph derives;
+    # `provenance` tells which values came from a formula
+    provenance = Dict{Symbol,Symbol}()
+    extend_knowns_by_formulas!(defaults, cf, combined_initformulas; am, t, provenance, verbose, io)
 
     metadata_guessformulas = has_guessformula(cf) ? get_guessformulas(cf) : nothing
-    combined_guessformulas = collect_formulas(metadata_guessformulas, additional_guessformula)
+    combined_guessformulas = collect_as(GuessFormula, metadata_guessformulas, additional_guessformula)
     # second graph over the same obs rules, rooted in the full output of the init pass
     extend_guesses_by_formulas!(guesses, defaults, cf, combined_guessformulas; am, t, verbose, io)
 
     metadata_constraint = has_initconstraint(cf) ? get_initconstraints(cf) : nothing
-    combined_constraint = merge_initconstraints(metadata_constraint, additional_initconstraint)
-    if constrain_obs_defaults && !isempty(pre_formula_obs)
-        obs_constraint = observable_default_constraint(pre_formula_obs, defaults; verbose, io)
-        combined_constraint = merge_initconstraints(combined_constraint, obs_constraint)
+    constraints = collect_as(InitConstraint, metadata_constraint, additional_initconstraint)
+    if constrain_obs_defaults
+        # each observable with a value becomes a constraint, sorted for a deterministic row order
+        pins = sort!([s for s in keys(defaults) if s ∈ obssym(cf)])
+        for s in pins
+            push!(constraints, InitConstraint(ObservePin(s, defaults[s])))
+        end
+        if verbose && !isempty(pins)
+            N, constraints_str = maybe_plural(length(pins), "constraint")
+            _, observables_str = maybe_plural(length(pins), "observable")
+            printstyled(io, " - Inject $N additional $constraints_str for pinned $observables_str \
+                             $(join(repr.(pins), ", "))\n")
+        end
     end
 
     # optinally "return" the final defaults and guesses via keyword ref
@@ -662,9 +792,10 @@ function initialize_component(cf;
         _final_guesses[] = guesses
     end
 
-    prob, boundT! = initialization_problem(cf, defaults, guesses, bounds,
-                                          combined_constraint;
-                                          verbose, apply_bound_transformation, t, io)
+    # `fused_constraint` is what the problem keeps of the constraints
+    prob, boundT!, fused_constraint =
+        initialization_problem(cf, defaults, guesses, bounds, constraints;
+                               tol, verbose, apply_bound_transformation, t, io)
 
     # Dictionary for complete state (defaults + initialized values)
     init_state = Dict{Symbol, Float64}()
@@ -694,11 +825,11 @@ function initialize_component(cf;
 
         res = LinearAlgebra.norm(sol.resid)
         if sol.prob isa NonlinearLeastSquaresProblem && sol.retcode == SciMLBase.ReturnCode.Stalled
-            warn && printstyled(" - WARN: "; color=:yellow)
-            warn && printstyled("Initialization for component stalled with residual $(res)\n")
+            warn && printstyled(io, " - WARN: "; color=:yellow)
+            warn && printstyled(io, "Initialization for component stalled with residual $(res)\n")
         elseif !SciMLBase.successful_retcode(sol.retcode) && res < tol
-            warn && printstyled(" - WARN: "; color=:yellow)
-            warn && printstyled("Init failed with code $(sol.retcode) but residual is within tol $(str_significant(res; sigdigits=2)) < $(tol), continue...\n")
+            warn && printstyled(io, " - WARN: "; color=:yellow)
+            warn && printstyled(io, "Init failed with code $(sol.retcode) but residual is within tol $(str_significant(res; sigdigits=2)) < $(tol), continue...\n")
         elseif !SciMLBase.successful_retcode(sol.retcode)
             throw(ComponentInitError("Initialization failed. Solver returned $(sol.retcode)"))
         else
@@ -717,7 +848,7 @@ function initialize_component(cf;
         end
         verbose && print_aligned_rows(io, solved_rows)
     else
-        res = init_residual(cf, init_state; t, initconstraint=combined_constraint)
+        res = init_residual(cf, init_state; t, initconstraint=fused_constraint)
         verbose && printstyled(io, " - No free variables! Residual $(res)\n")
     end
     if residual isa Ref
@@ -728,12 +859,12 @@ function initialize_component(cf;
         # invariant (e.g. a `Dt(V_C) = (ω0/C)·Δi` row inflates a roundoff mismatch by ω0/C).
         # Only reject once the Jacobian-row-scaled residual, measured in state-space units,
         # also misses the tolerance. The Jacobian is worth computing only on this failure path.
-        scaled = _scaled_init_residual(cf, init_state; t, initconstraint=combined_constraint)
+        scaled = _scaled_init_residual(cf, init_state; t, initconstraint=fused_constraint)
         if isnothing(scaled) || !(scaled < tol)
             # name the original model equations that are still off, so the miss is actionable
             # from the error alone; the breakdown is best-effort and must never mask this error
             breakdown = try
-                "\n" * _residual_breakdown(cf, init_state; t, initconstraint=combined_constraint)
+                "\n" * _residual_breakdown(cf, init_state; t, initconstraint=fused_constraint)
             catch
                 ""
             end
@@ -762,16 +893,12 @@ function initialize_component(cf;
     # Check for broken observable defaults. This also verifies pinned observables: the
     # value a formula asserted must agree with what the final state actually produces,
     # otherwise the back-init recipe contradicts the model equations.
-    # Constrained observables were already part of the residual check above.
-    if constrain_obs_defaults
-        filter!(p -> p.first ∉ pre_formula_obs, observable_defaults)
-    end
-    if !isempty(observable_defaults) && warn
+    # With constrain_obs_defaults, every observable was already checked before or by the solve.
+    if !constrain_obs_defaults && !isempty(observable_defaults) && warn
         broken_obs = broken_observable_defaults(cf, init_state, observable_defaults; t)
         if !isempty(broken_obs)
             broken_msgs = map(broken_obs) do (sym, def, val)
-                origin = sym ∈ pre_formula_obs ? "default" : "pinned by InitFormula"
-                "  $sym = $val ($origin: $def)"
+                "  $sym = $val ($(_obs_origin(provenance, sym)): $def)"
             end
             fullmsg = "Initialized model has observables that differ from their specified values:" *
                   "\n" * join(broken_msgs, "\n")
@@ -783,25 +910,15 @@ function initialize_component(cf;
     return init_state
 end
 
-"""
-    observable_default_constraint(pre_formula_obs, defaults; verbose, io)
-
-Turn the observables which had a default before the init formulas into one `InitConstraint`
-`obs - value = 0`. The value is taken from `defaults` after the formulas, so a formula which
-overwrote the default sets the target.
-"""
-function observable_default_constraint(pre_formula_obs, defaults; verbose=false, io=stdout)
-    obs = sort!(collect(pre_formula_obs))  # deterministic row order
-    vals = [defaults[s] for s in obs]
-    if verbose
-        rows = [":$s &= $(_valstring(v))" for (s, v) in zip(obs, vals)]
-        print_aligned_group(io, "Constrain observable defaults:", rows)
-    end
-    InitConstraint(obs, length(obs)) do res, u
-        for (i, s) in enumerate(obs)
-            res[i] = u[s] - vals[i]
-        end
-        nothing
+# where the value on an observable came from, for the messages about it
+function _obs_origin(provenance, sym)
+    p = get(provenance, sym, :provided)
+    if p === :strong_formula
+        "pinned by InitFormula"
+    elseif p === :weak_formula
+        "pinned by weak InitFormula"
+    else
+        "default"
     end
 end
 
@@ -1028,8 +1145,8 @@ function init_residual(cf::ComponentModel, state=get_defaults_or_inits_dict(cf);
     if isnothing(initconstraint) && has_initconstraint(cf)
         initconstraint = get_initconstraints(cf)
     end
-    initconstraint = merge_initconstraints(nothing, initconstraint) # collection -> one InitConstraint
-    res, eqsyms = _init_residual_vec(cf, state; t, initconstraint)
+    fused_constraint = fuse_initconstraints(collect_as(InitConstraint, initconstraint))
+    res, eqsyms = _init_residual_vec(cf, state; t, initconstraint=fused_constraint)
 
     verbose && print_aligned_group(io, "Residual per model equation:", _residual_rows(res, eqsyms))
 
@@ -1068,7 +1185,8 @@ function _init_residual_vec(cf::ComponentModel, state; t=NaN, initconstraint)
     ins = Tuple(Float64[get(state, s, NaN) for s in sv] for sv in insym_normalized(cf))
     p = Float64[get(state, s, NaN) for s in psym(cf)]
 
-    additional_cf, additional_Neqs = _init_additional_constraint(cf, initconstraint, 0)
+    additional_cf = prep_initiconstraint(cf, initconstraint, 0) # plain Float64, no duals
+    additional_Neqs = dim(initconstraint)
 
     Nout = reduce(+, outdim(cf))
     res = zeros(dim(cf) + Nout + additional_Neqs)
@@ -1110,14 +1228,6 @@ function _residual_breakdown(cf::ComponentModel, state; t=NaN, initconstraint)
     "Residual per model equation:\n" * join("  " .* align_strings(_residual_rows(res, eqsyms)), "\n")
 end
 
-# Additional init-constraint callable plus its equation count. `chunksize` sizes the
-# internal DiffCaches: 0 is fine for plain Float64 evaluation (`_init_residual_vec`), while
-# the AD-able closure passes the width of `z` so ForwardDiff duals fit.
-function _init_additional_constraint(cf, c, chunksize)
-    Neqs = isnothing(c) ? 0 : dim(c)
-    prep_initiconstraint(cf, c, chunksize), Neqs # prep is a noop for c === nothing
-end
-
 # AD-able core of the stacked (f, g, init-constraint) residual. Same equations and ordering
 # as `_init_residual_vec`, but expressed as a function of z = [u; ins...; outs...] with the
 # parameters and time held fixed. Backs both the residual value and the Jacobian used for
@@ -1141,8 +1251,8 @@ function _init_residual_closure(cf, state; t=NaN, initconstraint)
         r = (off+1):(off+length(v)); off += length(v); r
     end
 
-    additional_cf, additional_Neqs = _init_additional_constraint(cf, initconstraint, length(z0))
-    Neqs = Nu + Nout + additional_Neqs
+    additional_cf = prep_initiconstraint(cf, initconstraint, length(z0)) # caches fit the duals of z
+    Neqs = Nu + Nout + dim(initconstraint)
     fgf  = compfg(cf)
 
     function f!(res, z)
@@ -1206,7 +1316,7 @@ function broken_observable_defaults(cf, state=get_defaults_or_inits_dict(cf), de
         # a NaN recompute means the value cannot be verified (an unresolvable input, or a
         # time-dependent observable evaluated at t=NaN), which is not evidence of a
         # contradiction. A time-dependent observable *does* verify when init ran at a given `t`.
-        if !isnan(val) && !isapprox(val, def, atol=1e-10)
+        if !isnan(val) && !isapprox(val, def, atol=1e-10, rtol=1e-8)
             push!(broken, (sym, def, val))
         end
     end
@@ -1270,7 +1380,7 @@ state again, as it is stored in the metadata.
   `‖du‖` first, then (on a miss) against the Jacobian-row-scaled residual; both must miss to throw.
 - `nwtol`: Tolerance for the full network residual, with the same raw-then-scaled fallback as `tol`.
 - `t`: Time at which to evaluate the system
-- `subalg`: Nonlinear solver algorithm to use for component initialization. Defaults to `NetworkDynamics.default_compinit_alg()` (`FastShortcutNLLSPolyalg` with QR factorization). If the primary solve fails or stalls, it is automatically retried with residual rescaling (Jacobian row norms) and the better solution is kept. Can be passed as single value or dict mapping VIndex/EIndex to alg (non-existent keys use default).
+- `subalg`: Nonlinear solver algorithm to use for component initialization. Defaults to `NetworkDynamics.default_compinit_alg()` (`FastShortcutNLLSPolyalg` with pivoted QR factorization). If the primary solve fails or stalls, it is automatically retried with residual rescaling (Jacobian row norms) and the better solution is kept. Can be passed as single value or dict mapping VIndex/EIndex to alg (non-existent keys use default).
 - `subsolve_kwargs`: Additional keyword arguments passed to the SciML `solve` function for component initialization.
   Can be passed as single value or dict mapping VIndex/EIndex to kwargs (non-existent keys use empty kwargs `(;)`).
 - `parallel=false`: (Experimental) Whether to initialize components in parallel using multithreading.
@@ -1396,7 +1506,6 @@ function _initialize_componentwise(
             _solve_kwargs = _determine_subargument(subsolve_kwargs, vi, (;))
             rescapture = Ref{Float64}(NaN) # residual for the component
 
-            _subverbose && println()
             substate = initfun(
                 _comp,
                 default_overrides=_default_overrides,
@@ -1417,8 +1526,7 @@ function _initialize_componentwise(
                 io=io,
             )
             _merge_wrapped!(fullstate, substate, vi, statelock)
-            # return residual, if subverbose printed anyway
-            _subverbose ? nothing : rescapture[]
+            _residual_vs_tol(rescapture[], tol) # shown as the result of the task
         end
         push!(tasks, task)
     end
@@ -1437,7 +1545,6 @@ function _initialize_componentwise(
             _solve_kwargs = _determine_subargument(subsolve_kwargs, ei, (;))
             rescapture = Ref{Float64}(NaN) # residual for the component
 
-            _subverbose && println()
             substate = initfun(
                 _comp,
                 default_overrides=_default_overrides,
@@ -1458,8 +1565,7 @@ function _initialize_componentwise(
                 io=io,
             )
             _merge_wrapped!(fullstate, substate, ei, statelock)
-            # return residual, if subverbose printed anyway
-            _subverbose ? nothing : rescapture[]
+            _residual_vs_tol(rescapture[], tol) # shown as the result of the task
         end
         push!(tasks, task)
     end
@@ -1530,6 +1636,16 @@ function _initialize_componentwise(
         verbose && println("Initialized network with residual $(resid)!")
     end
     s0
+end
+function _residual_vs_tol(res, tol)
+    res_str = str_significant(res; sigdigits=2)
+    tol_str = str_significant(tol; sigdigits=2)
+    if res < tol
+        "residual $res_str < $tol_str"
+    else
+        # initialize_component throws unless the scaled residual is within tol
+        "residual $res_str > $tol_str, but within tol after Jacobian scaling"
+    end
 end
 VSET_ESIT_ERR_HINT = "\nHint: Init failed for some components. For debugging, consider passing `vset` and `eset` keywords to run init routine on a subset of network components!\n"
 _filter_overrides(_, _, ::Nothing) = nothing
@@ -1764,9 +1880,9 @@ function _solve_scaled(prob::NonlinearLeastSquaresProblem, alg, args...; kwargs.
     return SciMLBase.build_solution(prob, alg, sol.u, resid; retcode=sol.retcode, stats=sol.stats)
 end
 
-function default_compinit_alg(alg_kwargs...)
+function default_compinit_alg(; alg_kwargs...)
     FastShortcutNLLSPolyalg(;
-        linsolve=QRFactorization(),
+        linsolve=QRFactorization(ColumnNorm()), # unpivoted QR fails with more unknowns than equations
         autodiff=AutoForwardDiff(),
         vjp_autodiff=pick_init_vjp_autodiff(),
         alg_kwargs...

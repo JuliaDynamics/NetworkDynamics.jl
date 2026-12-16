@@ -140,7 +140,7 @@ end
 
     initialize_component!(vm; verbose=false)
     @test get_default_or_init(vm, :p) == 2.0    # fired: p == p_src
-    @test get_default_or_init(vm, :x) == 2.0
+    @test get_default_or_init(vm, :x) ≈ 2.0
     @test !has_default(vm, :p)                  # fresh output stored as `init`, not `default`
     @test has_init(vm, :p)
 

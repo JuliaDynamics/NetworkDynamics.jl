@@ -663,7 +663,9 @@ end
     sys = System(eqs, t, vars, params; name)
     set_mtk_defaults(sys, defaults)
 end
-@component function GenGov(; name, defaults...)
+# With `clamped`, the output is a clamp of the state, which keeps the alias elimination from
+# joining Pm to the state: the machine side then only knows an observable.
+@component function GenGov(; name, clamped=false, defaults...)
     vars = @variables begin
         Pm(t), [output=true, guess=1.0]
         ω_meas(t), [input=true]
@@ -672,18 +674,34 @@ end
         Kg = 5.0
         Pref, [guess=1.0]
     end
-    eqs = [
-        Dt(Pm) ~ Pref - Kg*ω_meas - Pm
-    ]
+    if clamped
+        clampvars = @variables begin
+            x(t), [guess=1.0]
+        end
+        limits = @parameters begin
+            Pmin = -10.0
+            Pmax = 10.0
+        end
+        vars = [vars; clampvars]
+        params = [params; limits]
+        eqs = [
+            Dt(x) ~ Pref - Kg*ω_meas - x
+            Pm ~ max(Pmin, min(x, Pmax))
+        ]
+    else
+        eqs = [
+            Dt(Pm) ~ Pref - Kg*ω_meas - Pm
+        ]
+    end
     sys = System(eqs, t, vars, params; name)
     set_mtk_defaults(sys, defaults)
 end
-@component function GenBusModel(; name, defaults...)
+@component function GenBusModel(; name, clamped=false, defaults...)
     base = GenBusBase(; name)
     @unpack u_r, u_i, i_r, i_i, u_mag = base
     @named machine = GenMachine()
     @named avr = GenAVR()
-    @named gov = GenGov()
+    @named gov = GenGov(; clamped)
     eqs = [
         machine.u_r ~ u_r
         machine.u_i ~ u_i
@@ -779,6 +797,52 @@ end
         err = try; initialize_component(v; verbose=false); catch e; e end
         @test err isa ArgumentError
         @test occursin("avr₊Efd", sprint(showerror, err))
+    end
+
+    # With the clamped governor, machine₊Pm is an observable, so the machine formula pins it.
+    # A governor formula hopping on to its state consumes the pin; without one, the pin stays
+    # and is the row that fixes the governor.
+    @testset "constrain_obs_defaults: the pin is a row only if nothing consumes it" begin
+        @named genbus_c = GenBusModel(clamped=true)
+        GBc = VertexModel(genbus_c, [:i_r, :i_i], [:u_r, :u_i]; verbose=false)
+        pin = canonicalize(get_aliasmap(GBc), :machine₊Pm)
+        @test pin ∈ obssym(GBc)
+
+        fGx = @initformula begin
+            :gov₊x = :gov₊Pm
+            :gov₊Pref = :gov₊Pm + :gov₊Kg*:machine₊ω
+        end
+        # the pinned observables whose constraint reaches the solve
+        function obsrows(out)
+            injected = match(r"additional constraints? for pinned observables? (.*)\n", out)
+            dropped = match(r"drop trivial constraint on (.*)\n", out)
+            syms(m) = isnothing(m) ? Symbol[] : [Symbol(r[1]) for r in eachmatch(r":([^\s,]+)", m[1])]
+            setdiff(syms(injected), syms(dropped))
+        end
+        Pm = -(1.0*0.5 + 0.2*(-0.1))
+
+        fMweak = @initformula weak=true begin
+            :machine₊Efd = sqrt(:u_r^2 + :u_i^2)
+            :machine₊θ   = atan(:u_i, :u_r)
+            :machine₊Pm  = -(:u_r*:i_r + :u_i*:i_i)
+        end
+        # a weak pin turns into a derived value, a strong one is recovered by the obs rules
+        for f in (fM, fMweak)
+            io = IOBuffer()
+            v = seed!(copy(GBc))
+            s = initialize_component(v; additional_initformula=[f, fA, fGx],
+                                     constrain_obs_defaults=true, verbose=true, io)
+            out = String(take!(io))
+            @test isempty(obsrows(out))
+            @test occursin("No free variables!", out)
+            @test s[:gov₊x] ≈ Pm
+
+            s = initialize_component(v; additional_initformula=[f, fA],
+                                     constrain_obs_defaults=true, verbose=true, io)
+            @test obsrows(String(take!(io))) == [pin]
+            @test s[:gov₊x] ≈ Pm
+            @test s[:gov₊Pref] ≈ Pm
+        end
     end
 
     @testset "placement invariance across subcomponent levels" begin

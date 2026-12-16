@@ -34,9 +34,14 @@ Limitation: All subconstraints need to use `Symbol` indices internally, i.e. u[:
 """
 function InitConstraint(subconstraints::InitConstraint...)
     isempty(subconstraints) && throw(ArgumentError("At least one subconstraint must be provided"))
-    if length(subconstraints) == 1
-        return only(subconstraints)
-    end
+    fuse_initconstraints(collect(InitConstraint, subconstraints))
+end
+
+# Stack the constraints into a single one. No constraints give one of dimension zero, which
+# adds no rows.
+function fuse_initconstraints(subconstraints::Vector{InitConstraint})
+    isempty(subconstraints) && return InitConstraint((res, u) -> nothing, Symbol[], 0)
+    length(subconstraints) == 1 && return only(subconstraints)
 
     all_syms = unique!(reduce(vcat, c.sym for c in subconstraints))
     total_dim = sum(dim(c) for c in subconstraints)
@@ -91,6 +96,14 @@ function InitConstraint(subconstraints::InitConstraint...)
 end
 
 dim(c::InitConstraint) = c.dim
+
+# The constraint `obs - value` of a pinned observable.
+struct ObservePin
+    sym::Symbol
+    val::Float64
+end
+(pin::ObservePin)(res, u) = (res[1] = u[pin.sym] - pin.val; nothing)
+InitConstraint(pin::ObservePin) = InitConstraint(pin, [pin.sym], 1)
 
 (c::InitConstraint)(res, u) = c.f(res, SymbolicView(u, c.sym))
 
@@ -254,7 +267,6 @@ function prep_initiconstraint(cm::ComponentModel, c::InitConstraint, chunksize)
         nothing
     end
 end
-prep_initiconstraint(cm::ComponentModel, c::Nothing, _) = (args...) -> nothing
 
 """
 Returns a function, which collects all the symbols required for InitConstraint.
@@ -601,23 +613,27 @@ function formula_symbolcache(cf::ComponentModel)
 end
 
 """
-    extend_knowns_by_formulas!(knowns, cf, formulas; am, t, targets, error_unresolvable, verbose, io)
+    extend_knowns_by_formulas!(knowns, cf, formulas; am, t, targets, error_unresolvable,
+                               provenance, verbose, io)
 
 Extend `knowns` in place by whatever the component's `:obsrules` and the user's init `formulas`
-can derive from it, using [`resolve_rules`](@ref).
+can derive from it, using [`resolve_rules`](@ref). A `provenance` dict, if given, gets the rank
+of every value written, e.g. `:strong_formula`.
 
 `targets` narrows down what is worth computing, e.g. an `NWState` only cares about states and
 parameters. With `t=NaN` no time is given, and a rule reading `:t` simply does not fire.
 
 See [`_resolution_rules`](@ref) for when the pass runs at all.
 """
-function extend_knowns_by_formulas!(knowns, cf, formulas;
+function extend_knowns_by_formulas!(knowns, cf, formulas::Vector{InitFormula};
                                     am=get_aliasmap(cf), t=NaN, targets=nothing,
-                                    error_unresolvable=true, verbose=false, io=stdout)
+                                    error_unresolvable=true, provenance=nothing,
+                                    verbose=false, io=stdout)
+    settable = settable_symbols(cf)
+    hasvalue = s -> haskey(knowns, s)
     # collect rules (user formulas + obs rules)
-    rules = _resolution_rules(cf, formulas, am, s -> haskey(knowns, s))
+    rules = _resolution_rules(cf, formulas, am, hasvalue, something(targets, settable))
     isempty(rules) && return knowns
-    settable = settable_symbols(cf)   # after the guard: nothing above it needs the set
     if isnothing(targets)
         # include outputs of user formulas in targets so no user rule is dropped
         targets = settable ∪ Set(s for r in rules if _is_user_rule(r) for s in r.outsym)
@@ -639,6 +655,7 @@ function extend_knowns_by_formulas!(knowns, cf, formulas;
         # pin, which does belong in `knowns`
         (s ∈ settable || p !== :derived) || continue
         knowns[s] = v
+        isnothing(provenance) || (provenance[s] = p)
     end
     return knowns
 end
@@ -653,15 +670,16 @@ Anything the init pass determined is off limits here. A guess formula may overwr
 guess, an observed equation may only fill a symbol nothing else reached. Conflicts are ignored,
 guesses are inconsistent by construction.
 """
-function extend_guesses_by_formulas!(guesses, defaults, cf, formulas;
+function extend_guesses_by_formulas!(guesses, defaults, cf, formulas::Vector{GuessFormula};
                                      am=get_aliasmap(cf), t=NaN, targets=nothing,
                                      error_unresolvable=true, verbose=false, io=stdout)
-    # collect rules (user formulas + obs rules) before anything else, so a component with
-    # nothing to resolve pays for neither the seed nor the settable set
-    rules = _resolution_rules(cf, formulas, am, s -> haskey(guesses, s) || haskey(defaults, s))
-    isempty(rules) && return guesses
     settable = settable_symbols(cf)
     isnothing(targets) && (targets = settable)
+    # collect rules (user formulas + obs rules) before anything else, so a component with
+    # nothing to resolve does not pay for the seed
+    hasvalue = s -> haskey(guesses, s) || haskey(defaults, s)
+    rules = _resolution_rules(cf, formulas, am, hasvalue, targets)
+    isempty(rules) && return guesses
 
     # layered seed, `defaults` over `guesses` — the same lookup the guess pass always had
     seed = Dict{Symbol,Float64}(guesses)
@@ -717,35 +735,36 @@ function _print_resolution(res, rules, knowns, settable; io, type="InitFormula",
 end
 
 """
-    _resolution_rules(cf, formulas, am, hasvalue) -> Vector{ResolutionRule}
+    _resolution_rules(cf, formulas, am, hasvalue, targets) -> Vector{ResolutionRule}
 
 The rule bucket to apply. Init stays cheap when there is nothing to resolve, so the bucket is
 non-empty only if
 
 - the user provided a formula, or
-- some value sits on an observable — a `default` on the observable `y` of `y ~ -x` reaches the
-  state `x` only through the inverse rule.
+- some target has no value yet. Without a formula the rules can only fill what is still open,
+  e.g. the state `x` of `y ~ -x` from a `default` on `y`.
 
-`hasvalue(s)` answers "does `s` carry a value", asked about the observables rather than the other
-way round: this runs per component on every `NWState`, so it must not build anything.
+`hasvalue(s)` answers "does `s` carry a value". This runs per component on every `NWState`, so
+it must not build anything.
 
 Obs rules go first so a user formula wins the arbitration between two rules ready in the same
 pass.
 """
-function _resolution_rules(cf, formulas, am, hasvalue)
-    hasformulas = !isnothing(formulas) && !isempty(formulas)
-    if !hasformulas && !any(hasvalue, obssym(cf))
-        return ResolutionRule[]
+function _resolution_rules(cf, formulas, am, hasvalue, targets)
+    # return early if everything is settled already
+    if isempty(formulas)
+        open_target = any(s -> !hasvalue(s) && !is_unused(cf, s), targets)
+        if !open_target
+            return ResolutionRule[]
+        end
     end
 
     obsrules = get_obsrules(cf)
     rules = ResolutionRule[]
-    sizehint!(rules, length(obsrules) + (hasformulas ? length(formulas) : 0))
+    sizehint!(rules, length(obsrules) + length(formulas))
     append!(rules, obsrules)
-    if hasformulas
-        for f in formulas
-            push!(rules, ResolutionRule(f, am))
-        end
+    for f in formulas
+        push!(rules, ResolutionRule(f, am))
     end
     rules
 end
@@ -927,23 +946,15 @@ function _formula_row(s, val, prev; op, fixed=nothing, pin=false, label=nothing)
     ":$s &$op $v &$note &$via"
 end
 
-# Collects formulas from single formulas, tuples and vectors into a new vector (works for
-# InitFormula, GuessFormula, etc.)
-collect_formulas(::Nothing, ::Nothing) = nothing
-collect_formulas(::Nothing, f) = _formula_vec(f)
-collect_formulas(f, ::Nothing) = _formula_vec(f)
-collect_formulas(a, b) = vcat(_formula_vec(a), _formula_vec(b))
-_formula_vec(f::Union{InitFormula,GuessFormula}) = [f]
-_formula_vec(fs) = collect(fs)
-
-merge_initconstraints(::Nothing, ::Nothing) = nothing
-merge_initconstraints(::Nothing, c::InitConstraint) = c
-merge_initconstraints(::Nothing, cs) = InitConstraint(cs...)
-
-merge_initconstraints(c ::InitConstraint, ::Nothing) = c
-merge_initconstraints(cA::InitConstraint, cB::InitConstraint) = InitConstraint(cA, cB)
-merge_initconstraints(c ::InitConstraint, cs) = InitConstraint(c, cs...)
-
-merge_initconstraints(cs, ::Nothing) = InitConstraint(cs...)
-merge_initconstraints(cs, c::InitConstraint) = InitConstraint(cs..., c)
-merge_initconstraints(csA, csB) = InitConstraint(csA..., csB...)
+# One `Vector{T}` out of any mix of `nothing`, single `T`s and collections of them.
+function collect_as(::Type{T}, @nospecialize(xs...)) where {T}
+    list = T[]
+    for x in xs
+        if x isa T
+            push!(list, x)
+        elseif !isnothing(x)
+            append!(list, x)
+        end
+    end
+    list
+end

@@ -36,17 +36,11 @@ const ALIASED_METADATA = (:default, :guess, :init, :bounds, :default_from)
 
 Returns the `Set` of symbols which can be *set* on the component, i.e. states,
 parameters, inputs and outputs. Observables are excluded: they are computed, not set.
+The set is cached on the component and must not be mutated.
 
 This is the universe of valid canonical symbols for an `AliasMap`.
 """
-function settable_symbols(c::ComponentModel)
-    s = Set{Symbol}()
-    union!(s, sym(c))
-    union!(s, psym(c))
-    hasinsym(c) && union!(s, insym_flat(c))
-    union!(s, outsym_flat(c))
-    s
-end
+settable_symbols(c::ComponentModel) = c._settable
 
 """
     assert_aliasmap_compat(c::ComponentModel, am::AliasMap)
