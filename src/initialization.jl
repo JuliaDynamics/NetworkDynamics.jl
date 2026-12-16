@@ -633,7 +633,7 @@ function initialize_component(cf;
     bounds   = _merge_overrides(bounds, bound_overrides)
 
     metadata_initformulas = has_initformula(cf) ? get_initformulas(cf) : nothing
-    combined_initformulas = collect_formulas(metadata_initformulas, additional_initformula)
+    combined_initformulas = collect_as(InitFormula, metadata_initformulas, additional_initformula)
 
     # seed `defaults` (default-only here) with everything the resolution graph derives;
     # `provenance` tells which values came from a formula
@@ -641,7 +641,7 @@ function initialize_component(cf;
     extend_knowns_by_formulas!(defaults, cf, combined_initformulas; am, t, provenance, verbose, io)
 
     metadata_guessformulas = has_guessformula(cf) ? get_guessformulas(cf) : nothing
-    combined_guessformulas = collect_formulas(metadata_guessformulas, additional_guessformula)
+    combined_guessformulas = collect_as(GuessFormula, metadata_guessformulas, additional_guessformula)
     # second graph over the same obs rules, rooted in the full output of the init pass
     extend_guesses_by_formulas!(guesses, defaults, cf, combined_guessformulas; am, t, verbose, io)
 
@@ -1064,8 +1064,8 @@ function init_residual(cf::ComponentModel, state=get_defaults_or_inits_dict(cf);
     if isnothing(initconstraint) && has_initconstraint(cf)
         initconstraint = get_initconstraints(cf)
     end
-    initconstraint = merge_initconstraints(nothing, initconstraint) # collection -> one InitConstraint
-    res, eqsyms = _init_residual_vec(cf, state; t, initconstraint)
+    fused_constraint = fuse_initconstraints(collect_as(InitConstraint, initconstraint))
+    res, eqsyms = _init_residual_vec(cf, state; t, initconstraint=fused_constraint)
 
     verbose && print_aligned_group(io, "Residual per model equation:", _residual_rows(res, eqsyms))
 
