@@ -226,6 +226,8 @@ function _mtk_component(T, sys, ins, outs; gwrap=identity, verbose, name, ff_to_
     set_metadata!(c, :full_equations, gen.full_equations)
     set_metadata!(c, :outputeqs, gen.outputeqs)
     set_metadata!(c, :full_outputeqs, gen.full_outputeqs)
+    set_metadata!(c, :eqsyms, gen.eqsyms)
+    set_metadata!(c, :outputeqsyms, gen.outputeqsyms)
     set_obsrules!(c, gen.obsrules)
     set_metadata!(c, :odesystem, sys)
 
@@ -437,6 +439,8 @@ function generate_io_function(_sys, inputss::Tuple, outputss::Tuple;
         outputeqs=outeqs,
         full_equations = [eq.lhs ~ fixpoint_sub(eq.rhs, obs_subs) for eq in eqs],
         full_outputeqs = [eq.lhs ~ fixpoint_sub(eq.rhs, obs_subs) for eq in outeqs],
+        eqsyms = Vector{Symbol}[equation_symbols(eq) for eq in eqs],
+        outputeqsyms = Vector{Symbol}[equation_symbols(eq) for eq in outeqs],
         observed=obseqs_sorted,
         obsrules = build_obsrules(obseqs_sorted, outeqs, eqs, aliasmap, iv),
         aliasmap,
