@@ -1987,6 +1987,17 @@ end
     set_mtk_defaults(sys, defaults)
 end
 
+@testset "more free variables than equations" begin
+    # nothing fixes how the injected power splits between machine and load
+    vm = Lib.dqbus_swing_and_load()
+    default_overrides = Dict(:u_r => 1.0, :u_i => 0.0, :i_r => -1.552, :i_i => 0.10892)
+    buf = IOBuffer()
+    residual = Ref(NaN)
+    initialize_component(vm; default_overrides, verbose=false, residual, io=buf)
+    @test contains(String(take!(buf)), "underconstrained (6 vars for 4 equations)")
+    @test residual[] < 1e-10
+end
+
 @testset "equations and constraints without a free variable" begin
     buf = IOBuffer()
     function verdict(vm, defaults; kwargs...)

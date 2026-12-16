@@ -657,7 +657,7 @@ The function solves a nonlinear problem to find values for all free variables/pa
 - `alg=nothing`:
 
    Nonlinear solver algorithm. If nothing, gets set to `NetworkDynamics.default_compinit_alg(; alg_kwargs...)`,
-   which is `FastShortcutNLLSPolyalg` with QR factorization. If this fails or stalls, it is automatically
+   which is `FastShortcutNLLSPolyalg` with pivoted QR factorization. If this fails or stalls, it is automatically
    retried with residual rescaling (Jacobian row norms) to improve convergence for ill-conditioned problems.
    The best solution (by unscaled residual norm) is kept.
    The `vjp_autodiff` is selected automatically via `pick_init_vjp_autodiff()`, which prefers `AutoReverseDiff()` and falls back to `AutoFiniteDiff()`.
@@ -1368,7 +1368,7 @@ state again, as it is stored in the metadata.
   `‖du‖` first, then (on a miss) against the Jacobian-row-scaled residual; both must miss to throw.
 - `nwtol`: Tolerance for the full network residual, with the same raw-then-scaled fallback as `tol`.
 - `t`: Time at which to evaluate the system
-- `subalg`: Nonlinear solver algorithm to use for component initialization. Defaults to `NetworkDynamics.default_compinit_alg()` (`FastShortcutNLLSPolyalg` with QR factorization). If the primary solve fails or stalls, it is automatically retried with residual rescaling (Jacobian row norms) and the better solution is kept. Can be passed as single value or dict mapping VIndex/EIndex to alg (non-existent keys use default).
+- `subalg`: Nonlinear solver algorithm to use for component initialization. Defaults to `NetworkDynamics.default_compinit_alg()` (`FastShortcutNLLSPolyalg` with pivoted QR factorization). If the primary solve fails or stalls, it is automatically retried with residual rescaling (Jacobian row norms) and the better solution is kept. Can be passed as single value or dict mapping VIndex/EIndex to alg (non-existent keys use default).
 - `subsolve_kwargs`: Additional keyword arguments passed to the SciML `solve` function for component initialization.
   Can be passed as single value or dict mapping VIndex/EIndex to kwargs (non-existent keys use empty kwargs `(;)`).
 - `parallel=false`: (Experimental) Whether to initialize components in parallel using multithreading.
@@ -1870,7 +1870,7 @@ end
 
 function default_compinit_alg(; alg_kwargs...)
     FastShortcutNLLSPolyalg(;
-        linsolve=QRFactorization(),
+        linsolve=QRFactorization(ColumnNorm()), # unpivoted QR fails with more unknowns than equations
         autodiff=AutoForwardDiff(),
         vjp_autodiff=pick_init_vjp_autodiff(),
         alg_kwargs...

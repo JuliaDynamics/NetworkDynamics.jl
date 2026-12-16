@@ -26,6 +26,8 @@
   `InitConstraint` which only reads known values is left out of the solve if it holds and is an
   error otherwise ([#463]).
 - Fix: `alg_kwargs` of `initialize_component` now reach the default solver algorithm ([#463])
+- Fix: the default init algorithm uses a pivoted QR factorization. Components with more free
+  variables than equations no longer fail with a `DimensionMismatch` ([#463]).
 
 [#460]: https://github.com/JuliaDynamics/NetworkDynamics.jl/pull/460
 [#461]: https://github.com/JuliaDynamics/NetworkDynamics.jl/pull/461
