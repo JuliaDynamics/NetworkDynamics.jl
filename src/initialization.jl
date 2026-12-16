@@ -528,14 +528,15 @@ function _known_values(cf, constraints, defaults; t)
     settable = settable_symbols(cf)
     seed = Dict{Symbol,Float64}(s => v for (s, v) in defaults if s ∈ settable)
     isnan(t) || (seed[:t] = t)
-    # a rule writing a settable symbol would fix a free variable of the solve, so only the
-    # rules for observables run here
-    rules = filter(r -> isdisjoint(r.outsym, settable), get_obsrules(cf))
+
     reads_observable = any(c -> !all(∈(settable), c.sym), constraints)
-    if reads_observable && !isempty(rules)
-        resolve_rules(seed, rules).vals
-    else
+    if !reads_observable
         seed
+    else
+        # a rule writing a settable symbol would fix a free variable of the solve, so only the
+        # rules for observables run here
+        rules = filter(r -> isdisjoint(r.outsym, settable), get_obsrules(cf))
+        isempty(rules) ? seed : resolve_rules(seed, rules).vals
     end
 end
 _holds(c, known; tol) = all(r -> abs(r) <= tol, _constant_residual(c, known))

@@ -2025,12 +2025,15 @@ end
     @test verdict(vm, Dict(:i => 3.0, :P1 => 0.5, :P2 => 1.0); guess_overrides=Dict(:u => 1.0)) ==
         ("fully constrained", "2 vars for 2 equations", 0)
 
-    # a state equation can be the one without a free variable: x, i and P fix it, y is left
+    # with x, i and P fixed the free output follows from its equation, nothing is left to solve
     vm_out = VertexModel(OutputObs(name=:outobs), [:i], [:y])
     @test NetworkDynamics.get_metadata(vm_out, :eqsyms) == [[:P, :i, :x]]
     @test NetworkDynamics.get_metadata(vm_out, :outputeqsyms) == [[:x, :y]]
-    @test verdict(vm_out, Dict(:i => 4.0, :x => 2.0, :P => 2.0); guess_overrides=Dict(:y => 1.0)) ==
-        ("fully constrained", "1 vars for 1 equations", 1)
+    initialize_component(vm_out; default_overrides=Dict(:i => 4.0, :x => 2.0, :P => 2.0),
+                         verbose=true, io=buf)
+    out = String(take!(buf))
+    @test contains(out, "Derived from the component's own equations:\n   - :y =  4\n")
+    @test contains(out, "No free variables")
     # with a default on y instead, the output equation has to fix x
     @test verdict(vm_out, Dict(:i => 4.0, :y => 4.0)) == ("fully constrained", "2 vars for 2 equations", 0)
 
