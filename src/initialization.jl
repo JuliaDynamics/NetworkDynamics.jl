@@ -694,11 +694,11 @@ function initialize_component(cf;
 
         res = LinearAlgebra.norm(sol.resid)
         if sol.prob isa NonlinearLeastSquaresProblem && sol.retcode == SciMLBase.ReturnCode.Stalled
-            warn && printstyled(" - WARN: "; color=:yellow)
-            warn && printstyled("Initialization for component stalled with residual $(res)\n")
+            warn && printstyled(io, " - WARN: "; color=:yellow)
+            warn && printstyled(io, "Initialization for component stalled with residual $(res)\n")
         elseif !SciMLBase.successful_retcode(sol.retcode) && res < tol
-            warn && printstyled(" - WARN: "; color=:yellow)
-            warn && printstyled("Init failed with code $(sol.retcode) but residual is within tol $(str_significant(res; sigdigits=2)) < $(tol), continue...\n")
+            warn && printstyled(io, " - WARN: "; color=:yellow)
+            warn && printstyled(io, "Init failed with code $(sol.retcode) but residual is within tol $(str_significant(res; sigdigits=2)) < $(tol), continue...\n")
         elseif !SciMLBase.successful_retcode(sol.retcode)
             throw(ComponentInitError("Initialization failed. Solver returned $(sol.retcode)"))
         else
@@ -1396,7 +1396,6 @@ function _initialize_componentwise(
             _solve_kwargs = _determine_subargument(subsolve_kwargs, vi, (;))
             rescapture = Ref{Float64}(NaN) # residual for the component
 
-            _subverbose && println()
             substate = initfun(
                 _comp,
                 default_overrides=_default_overrides,
@@ -1417,8 +1416,7 @@ function _initialize_componentwise(
                 io=io,
             )
             _merge_wrapped!(fullstate, substate, vi, statelock)
-            # return residual, if subverbose printed anyway
-            _subverbose ? nothing : rescapture[]
+            _residual_vs_tol(rescapture[], tol) # shown as the result of the task
         end
         push!(tasks, task)
     end
@@ -1437,7 +1435,6 @@ function _initialize_componentwise(
             _solve_kwargs = _determine_subargument(subsolve_kwargs, ei, (;))
             rescapture = Ref{Float64}(NaN) # residual for the component
 
-            _subverbose && println()
             substate = initfun(
                 _comp,
                 default_overrides=_default_overrides,
@@ -1458,8 +1455,7 @@ function _initialize_componentwise(
                 io=io,
             )
             _merge_wrapped!(fullstate, substate, ei, statelock)
-            # return residual, if subverbose printed anyway
-            _subverbose ? nothing : rescapture[]
+            _residual_vs_tol(rescapture[], tol) # shown as the result of the task
         end
         push!(tasks, task)
     end
@@ -1530,6 +1526,16 @@ function _initialize_componentwise(
         verbose && println("Initialized network with residual $(resid)!")
     end
     s0
+end
+function _residual_vs_tol(res, tol)
+    res_str = str_significant(res; sigdigits=2)
+    tol_str = str_significant(tol; sigdigits=2)
+    if res < tol
+        "residual $res_str < $tol_str"
+    else
+        # initialize_component throws unless the scaled residual is within tol
+        "residual $res_str > $tol_str, but within tol after Jacobian scaling"
+    end
 end
 VSET_ESIT_ERR_HINT = "\nHint: Init failed for some components. For debugging, consider passing `vset` and `eset` keywords to run init routine on a subset of network components!\n"
 _filter_overrides(_, _, ::Nothing) = nothing

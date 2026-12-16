@@ -67,16 +67,81 @@ function run_sequential(io, tasks; verbose=true)
     pad_names!(tasks)
 
     for t in tasks
-        verbose && printstyled(io, t.name, " "; bold=true)
-        result = t.f(io)
+        hio = HeadlineIO(io, t.name)
+        verbose && print_headline(hio)
 
-        verbose && if !isnothing(result)
-            println(io, "-> ", string(result))
-        else
-            println(io)
+        result = try
+            t.f(IOContext(hio, :displaysize=>displaysize(io), :color=>get(io, :color, false)))
+        catch
+            # name the failing task even if it was silent so far
+            print_headline(hio)
+            print_outcome(hio, "✗", :red)
+            rethrow()
+        end
+
+        if hio.has_headline
+            print_outcome(hio, "✓", :green, result)
+            hio.has_output && println(io) # create empty line
         end
     end
 end
+
+"""
+    HeadlineIO(io, name)
+
+Passes everything on to `io` right away, but prints `name` as a headline before the first output.
+A task which prints nothing gets no headline, unless `print_headline` is called explicitly.
+"""
+mutable struct HeadlineIO <: IO
+    io::IO
+    name::String
+    has_headline::Bool
+    has_output::Bool
+    lastbyte::UInt8
+    HeadlineIO(io, name) = new(io, name, false, false, 0x00)
+end
+
+function print_headline(hio::HeadlineIO)
+    hio.has_headline && return
+    printstyled(hio.io, hio.name, " "; bold=true)
+    hio.has_headline = true
+    return
+end
+
+# closes the headline of a silent task, or goes on a line of its own below the output
+function print_outcome(hio::HeadlineIO, mark, color, result=nothing)
+    if hio.has_output
+        hio.lastbyte == UInt8('\n') || println(hio.io)
+        print(hio.io, " ")
+    end
+    printstyled(hio.io, mark; color)
+    isnothing(result) || print(hio.io, " ", result)
+    println(hio.io)
+    return
+end
+
+function Base.unsafe_write(hio::HeadlineIO, p::Ptr{UInt8}, n::UInt)
+    nbytes = Int(n)
+    if !hio.has_output
+        # strip leading newlines
+        while n > 0 && unsafe_load(p) == UInt8('\n')
+            p += 1
+            n -= 1
+        end
+        n == 0 && return nbytes
+
+        print_headline(hio)
+        println(hio.io)
+        hio.has_output = true
+    end
+    if n > 0
+        unsafe_write(hio.io, p, n)
+        hio.lastbyte = unsafe_load(p, n)
+    end
+    return nbytes
+end
+Base.write(hio::HeadlineIO, b::UInt8) = write(hio, Ref(b))
+Base.flush(hio::HeadlineIO) = flush(hio.io)
 
 run_plain(tasks; kwargs...) = run_plain(stdout, tasks; kwargs...)
 function run_plain(io, tasks::Vector{SpinTask}; verbose=true)
