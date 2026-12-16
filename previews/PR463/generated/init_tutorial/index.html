@@ -154,7 +154,7 @@ Edge-Aggregation using SequentialAggregator(+)</code></pre><h2 id="Initializing-
   EIndex(3, :₋q̃)    =&gt; 0.0666667
   EIndex(3, :q̃)     =&gt; -0.0666667</code></pre><p>Next, we initialize the dynamic model using these interface values as defaults:</p><pre><code class="language-julia hljs">u0_dyn = initialize_componentwise!(nw_dyn, default_overrides=interface_vals, verbose=true)</code></pre><pre class="documenter-example-output"><code class="nohighlight hljs ansi">NWState{Vector{Float64}} of Network (3 vertices, 3 edges)
   ├─ VIndex(1, :p)  =&gt; 1.0
-  ├─ VIndex(1, :ξ)  =&gt; 0.9999999999999997
+  ├─ VIndex(1, :ξ)  =&gt; 0.9999999999999996
   ├─ VIndex(2, :p)  =&gt; 0.9466666666666667
   ├─ VIndex(3, :p)  =&gt; 0.9533333333333334
   ├─ EIndex(1, :q̃)  =&gt; 0.5333333333333334
@@ -188,7 +188,7 @@ Non-trivial mass matrix: <span class="sgr38_2" style="color:#56b6c2">false</span
 timespan: (0, 7)
 u0: 7-element Vector{Float64}:
   1.0
-  0.9999999999999997
+  0.9999999999999996
   0.9466666666666667
   0.9533333333333334
   0.5333333333333334
@@ -222,4 +222,4 @@ u0: 7-element Vector{Float64}:
     Legend(fig[4, 2], ax)
 
     fig
-end</code></pre><img src="8cd98eb3.svg" alt="Example block output"/><hr/><p><em>This page was generated using <a href="https://github.com/fredrikekre/Literate.jl">Literate.jl</a>.</em></p></article><nav class="docs-footer"><a class="docs-footer-prevpage" href="../heterogeneous_system/">« Heterogeneous Systems</a><a class="docs-footer-nextpage" href="../cascading_failure/">Cascading Failure »</a><div class="flexbox-break"></div><p class="footer-message">Powered by <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> and the <a href="https://julialang.org/">Julia Programming Language</a>.</p></nav></div><div class="modal" id="documenter-settings"><div class="modal-background"></div><div class="modal-card"><header class="modal-card-head"><p class="modal-card-title">Settings</p><button class="delete"></button></header><section class="modal-card-body"><p><label class="label">Theme</label><div class="select"><select id="documenter-themepicker"><option value="auto">Automatic (OS)</option><option value="documenter-light">documenter-light</option><option value="documenter-dark">documenter-dark</option><option value="catppuccin-latte">catppuccin-latte</option><option value="catppuccin-frappe">catppuccin-frappe</option><option value="catppuccin-macchiato">catppuccin-macchiato</option><option value="catppuccin-mocha">catppuccin-mocha</option></select></div></p><hr/><p>This document was generated with <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> version 1.20.0 on <span class="colophon-date" title="Tuesday 15 December 2026 15:55">Tuesday 15 December 2026</span>. Using Julia version 1.13.5.</p></section><footer class="modal-card-foot"></footer></div></div></div></body></html>
+end</code></pre><img src="de60c2eb.svg" alt="Example block output"/><hr/><p><em>This page was generated using <a href="https://github.com/fredrikekre/Literate.jl">Literate.jl</a>.</em></p></article><nav class="docs-footer"><a class="docs-footer-prevpage" href="../heterogeneous_system/">« Heterogeneous Systems</a><a class="docs-footer-nextpage" href="../cascading_failure/">Cascading Failure »</a><div class="flexbox-break"></div><p class="footer-message">Powered by <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> and the <a href="https://julialang.org/">Julia Programming Language</a>.</p></nav></div><div class="modal" id="documenter-settings"><div class="modal-background"></div><div class="modal-card"><header class="modal-card-head"><p class="modal-card-title">Settings</p><button class="delete"></button></header><section class="modal-card-body"><p><label class="label">Theme</label><div class="select"><select id="documenter-themepicker"><option value="auto">Automatic (OS)</option><option value="documenter-light">documenter-light</option><option value="documenter-dark">documenter-dark</option><option value="catppuccin-latte">catppuccin-latte</option><option value="catppuccin-frappe">catppuccin-frappe</option><option value="catppuccin-macchiato">catppuccin-macchiato</option><option value="catppuccin-mocha">catppuccin-mocha</option></select></div></p><hr/><p>This document was generated with <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> version 1.20.0 on <span class="colophon-date" title="Wednesday 16 December 2026 17:44">Wednesday 16 December 2026</span>. Using Julia version 1.13.5.</p></section><footer class="modal-card-foot"></footer></div></div></div></body></html>
