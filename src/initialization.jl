@@ -479,7 +479,7 @@ end
 # can never hold the init fails right here. Rows of f and g without a free variable are only
 # counted. Returns the constraints which are left and that count.
 function prune_trivial_conditions(cf, constraints, defaults; t, tol, verbose, io)
-    known = _known_values(cf, defaults; t)
+    known = _known_values(cf, constraints, defaults; t)
     kept = InitConstraint[]
     dropped = InitConstraint[]
     broken = InitConstraint[]
@@ -502,7 +502,7 @@ function prune_trivial_conditions(cf, constraints, defaults; t, tol, verbose, io
                                  join(rows, "\n")))
     end
 
-    Ntrivial = count_trivial_rows(cf, known)
+    Ntrivial = count_trivial_rows(cf, defaults; t)
     if verbose
         rows = String[]
         # name the constraints on a single symbol, only count the others
@@ -521,17 +521,22 @@ function prune_trivial_conditions(cf, constraints, defaults; t, tol, verbose, io
     end
     kept, Ntrivial
 end
-# The values the solve cannot move: every settable symbol with a default, plus the observables
-# which the `:obsrules` derive from them. A default on an observable itself is not taken as known,
-# so the result holds what the other values say about it.
-function _known_values(cf, defaults; t)
+# The values the constraints can be checked against: every settable symbol with a default, plus
+# the observables which the `:obsrules` derive from them. A default on an observable itself is not
+# taken as known, so the result holds what the other values say about it.
+function _known_values(cf, constraints, defaults; t)
     settable = settable_symbols(cf)
     seed = Dict{Symbol,Float64}(s => v for (s, v) in defaults if s ∈ settable)
     isnan(t) || (seed[:t] = t)
     # a rule writing a settable symbol would fix a free variable of the solve, so only the
     # rules for observables run here
     rules = filter(r -> isdisjoint(r.outsym, settable), get_obsrules(cf))
-    isempty(rules) ? seed : resolve_rules(seed, rules).vals
+    reads_observable = any(c -> !all(∈(settable), c.sym), constraints)
+    if reads_observable && !isempty(rules)
+        resolve_rules(seed, rules).vals
+    else
+        seed
+    end
 end
 _holds(c, known; tol) = all(r -> abs(r) <= tol, _constant_residual(c, known))
 function _holds_scaled(c, known; tol)
@@ -555,15 +560,16 @@ function _oneline(c)
     end
 end
 
-# The number of rows of f and g which read only known values, by the symbols of their
-# equations. Only a component compiled from MTK carries those, without them no row counts.
-function count_trivial_rows(cf, known)
+# The number of rows of f and g without a free variable, by the symbols of their full equations.
+# Only a component compiled from MTK carries those, without them no row counts.
+function count_trivial_rows(cf, defaults; t)
     (has_metadata(cf, :eqsyms) && has_metadata(cf, :outputeqsyms)) || return 0
     eqsyms = get_metadata(cf, :eqsyms)::Vector{Vector{Symbol}}
     outputeqsyms = get_metadata(cf, :outputeqsyms)::Vector{Vector{Symbol}}
     # a model rebuilt around the same metadata, e.g. by `ff_to_constraint`, has other rows
     if length(eqsyms) == dim(cf) && length(outputeqsyms) == sum(outdim_normalized(cf))
-        istrivial = syms -> all(s -> haskey(known, s), syms)
+        isfixed = s -> haskey(defaults, s) || (s === :t && !isnan(t))
+        istrivial = syms -> all(isfixed, syms)
         count(istrivial, eqsyms) + count(istrivial, outputeqsyms)
     else
         0

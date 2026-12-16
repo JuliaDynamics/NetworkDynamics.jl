@@ -1076,8 +1076,8 @@ function build_obsrules(obseqs, outputeqs, eqs, am::AliasMap, iv)
     rules
 end
 
-# The symbols an equation reads as it is written, so an observable shows up under its own name.
-# This is how the rules see the equation. The lhs of a differential equation is not one of them.
+# The symbols an equation reads. Called on the full equations, this gives what a row of f or g
+# depends on. The lhs of a differential equation is not one of them.
 function equation_symbols(eq)
     vars = collect(get_variables(eq.rhs))
     isdifferential(eq.lhs) || append!(vars, get_variables(eq.lhs))

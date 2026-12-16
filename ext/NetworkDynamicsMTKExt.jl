@@ -426,6 +426,9 @@ function generate_io_function(_sys, inputss::Tuple, outputss::Tuple;
         obsf_ip = nothing
     end
 
+    full_eqs = [eq.lhs ~ fixpoint_sub(eq.rhs, obs_subs) for eq in eqs]
+    full_outeqs = [eq.lhs ~ fixpoint_sub(eq.rhs, obs_subs) for eq in outeqs]
+
     return (;
         f=f_ip, g=g_ip,
         mass_matrix,
@@ -437,10 +440,10 @@ function generate_io_function(_sys, inputss::Tuple, outputss::Tuple;
         obsf = obsf_ip,
         equations=eqs,
         outputeqs=outeqs,
-        full_equations = [eq.lhs ~ fixpoint_sub(eq.rhs, obs_subs) for eq in eqs],
-        full_outputeqs = [eq.lhs ~ fixpoint_sub(eq.rhs, obs_subs) for eq in outeqs],
-        eqsyms = Vector{Symbol}[equation_symbols(eq) for eq in eqs],
-        outputeqsyms = Vector{Symbol}[equation_symbols(eq) for eq in outeqs],
+        full_equations = full_eqs,
+        full_outputeqs = full_outeqs,
+        eqsyms = Vector{Symbol}[equation_symbols(eq) for eq in full_eqs],
+        outputeqsyms = Vector{Symbol}[equation_symbols(eq) for eq in full_outeqs],
         observed=obseqs_sorted,
         obsrules = build_obsrules(obseqs_sorted, outeqs, eqs, aliasmap, iv),
         aliasmap,

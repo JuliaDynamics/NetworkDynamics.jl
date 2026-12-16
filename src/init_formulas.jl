@@ -731,18 +731,23 @@ The rule bucket to apply. Init stays cheap when there is nothing to resolve, so 
 non-empty only if
 
 - the user provided a formula, or
-- some value sits on an observable — a `default` on the observable `y` of `y ~ -x` reaches the
-  state `x` only through the inverse rule.
+- some state or parameter has no value yet. Without a formula the rules can only fill what is
+  still open, e.g. the state `x` of `y ~ -x` from a `default` on `y`.
 
-`hasvalue(s)` answers "does `s` carry a value", asked about the observables rather than the other
-way round: this runs per component on every `NWState`, so it must not build anything.
+`hasvalue(s)` answers "does `s` carry a value". This runs per component on every `NWState`, so
+it must not build anything.
 
 Obs rules go first so a user formula wins the arbitration between two rules ready in the same
 pass.
 """
 function _resolution_rules(cf, formulas, am, hasvalue)
-    if isempty(formulas) && !any(hasvalue, obssym(cf))
-        return ResolutionRule[]
+    # return early if everything is settled already
+    if isempty(formulas)
+        open_state = any(!hasvalue, sym(cf))
+        open_param = any(s -> !hasvalue(s) && !is_unused(cf, s), psym(cf))
+        if !open_state && !open_param
+            return ResolutionRule[]
+        end
     end
 
     obsrules = get_obsrules(cf)

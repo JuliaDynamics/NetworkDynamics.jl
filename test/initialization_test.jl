@@ -613,7 +613,7 @@ end
     nw = build()
     v1 = nw[VIndex(1)]
     initialize_component!(v1; writeback=:snapshot, verbose=false)
-    @test NWState(nw)[VIndex(1, :x)] == 0.5
+    @test NWState(nw)[VIndex(1, :x)] ≈ 0.5
     set_default!(v1, :a, 3.0)
     @test_throws ArgumentError set_init!(v1, :x, 0.7)
     @test_throws ArgumentError set_init!(nw, VIndex(1, :x), 0.7)
@@ -2011,7 +2011,7 @@ end
     # u is state and output. With a default on it the output equation holds no free variable,
     # so the state equation alone has to fix both P1 and P2.
     vm = VertexModel(TwoInjObs(name=:twoinj), [:i], [:u])
-    @test NetworkDynamics.get_metadata(vm, :eqsyms) == [[:i, :i1, :i2]]
+    @test NetworkDynamics.get_metadata(vm, :eqsyms) == [[:P1, :P2, :i, :u]]
     @test NetworkDynamics.get_metadata(vm, :outputeqsyms) == [[:u]]
     base = Dict(:u => 2.0, :i => 3.0)
     @test verdict(vm, base) ==
@@ -2034,11 +2034,11 @@ end
     # with a default on y instead, the output equation has to fix x
     @test verdict(vm_out, Dict(:i => 4.0, :y => 4.0)) == ("fully constrained", "2 vars for 2 equations", 0)
 
-    # an observable in an equation is known once the rules derive it: o follows from x, so the
+    # an observable in an equation counts as what it depends on: o follows from x, so the
     # equation of x holds no free variable
     vm_obs = VertexModel(ObsInEq(name=:obsineq), [:i], [:x])
     @test sym(vm_obs) == [:z, :x]
-    @test NetworkDynamics.get_metadata(vm_obs, :eqsyms) == [[:K, :z], [:i, :o]]
+    @test NetworkDynamics.get_metadata(vm_obs, :eqsyms) == [[:K, :z], [:i, :x]]
     @test verdict(vm_obs, Dict(:x => 2.0, :i => 4.0)) ==
         ("underconstrained", "2 vars for 1 equations", 2)
 
@@ -2091,4 +2091,112 @@ end
     @test !contains(out, "drop trivial")
     @test contains(out, "fully constrained (2 vars for 2 equations")
     @test s[:P1] ≈ 0.5
+end
+
+@component function StaticLoadObs(; name)
+    vars = @variables begin
+        u_r(t), [input=true]
+        u_i(t), [input=true]
+        i_r(t), [output=true]
+        i_i(t), [output=true]
+        iload_r(t)
+        iload_i(t)
+    end
+    params = @parameters begin
+        P, [guess=-1]
+        Q, [guess=0]
+    end
+    eqs = [
+        iload_r ~ (P*u_r + Q*u_i)/(u_r^2 + u_i^2)
+        iload_i ~ (P*u_i - Q*u_r)/(u_r^2 + u_i^2)
+        i_r ~ -iload_r
+        i_i ~ -iload_i
+    ]
+    System(eqs, t, vars, params; name)
+end
+
+@component function StateThroughObs(; name)
+    vars = @variables begin
+        x(t), [guess=1]
+        y(t), [output=true]
+        i(t), [input=true]
+        o(t)
+    end
+    params = @parameters begin
+        P, [guess=1]
+    end
+    eqs = [
+        Dt(x) ~ i - P*x
+        o ~ x^2
+        y ~ -o
+    ]
+    System(eqs, t, vars, params; name)
+end
+
+@testset "a fixed output does not make its own equation trivial" begin
+    buf = IOBuffer()
+    # the output equations have to fix P and Q
+    load = VertexModel(StaticLoadObs(name=:load), [:u_r, :u_i], [:i_r, :i_i]; ff_to_constraint=false)
+    @test NetworkDynamics.get_metadata(load, :outputeqsyms) ==
+        [[:P, :Q, :i_r, :u_i, :u_r], [:P, :Q, :i_i, :u_i, :u_r]]
+    fixed = Dict(:u_r => 1.0, :u_i => 0.1, :i_r => 0.8, :i_i => 0.2)
+    s = initialize_component(load; default_overrides=fixed, verbose=true, io=buf)
+    @test contains(String(take!(buf)), "fully constrained (2 vars for 2 equations)")
+    @test s[:P] ≈ -0.82
+    @test s[:Q] ≈ 0.12
+    # a pin on the observable behind the output is still settled by the output
+    s = initialize_component(load; default_overrides=Dict(fixed..., :iload_r => -0.8), verbose=true,
+                             io=buf, constrain_obs_defaults=true)
+    out = String(take!(buf))
+    @test contains(out, "drop trivial constraint on :iload_r\n")
+    @test contains(out, "fully constrained (2 vars for 2 equations)")
+
+    # the output equation has to fix x
+    vm = VertexModel(StateThroughObs(name=:statethroughobs), [:i], [:y])
+    s = initialize_component(vm; default_overrides=Dict(:i => 4.0, :y => -4.0), verbose=true, io=buf)
+    @test contains(String(take!(buf)), "fully constrained (2 vars for 2 equations)")
+    @test s[:x] ≈ 2.0
+    @test s[:P] ≈ 2.0
+end
+
+@component function ScaledOutput(; name)
+    vars = @variables begin
+        x(t), [guess=1]
+        y(t), [output=true]
+        i(t), [input=true]
+    end
+    params = @parameters begin
+        P, [guess=1]
+    end
+    eqs = [
+        Dt(x) ~ i - P*x
+        y ~ -x
+    ]
+    System(eqs, t, vars, params; name)
+end
+
+@testset "a value on an output reaches the state behind it" begin
+    buf = IOBuffer()
+    vm = VertexModel(ScaledOutput(name=:scaledout), [:i], [:y])
+    fixed = Dict(:i => 4.0, :y => -2.0)
+    # no formula needed: x follows from y, only P is left for the solve
+    s = initialize_component(vm; default_overrides=fixed, verbose=true, io=buf)
+    out = String(take!(buf))
+    @test contains(out, "Derived from the component's own equations:\n   - :x =  2\n")
+    @test contains(out, "fully constrained (1 vars for 1 equations)")
+    @test s[:x] ≈ 2.0
+    @test s[:P] ≈ 2.0
+    # so a constraint on x reads only known values
+    s = initialize_component(vm; default_overrides=fixed, verbose=true, io=buf,
+                             additional_initconstraint=@initconstraint(:x - 2.0))
+    out = String(take!(buf))
+    @test contains(out, "drop trivial constraint on :x\n")
+    @test contains(out, "fully constrained (1 vars for 1 equations)")
+    @test_throws NetworkDynamics.ComponentInitError initialize_component(
+        vm; default_overrides=fixed, verbose=false, io=buf,
+        additional_initconstraint=@initconstraint(:x - 3.0))
+    # the same in an NWState
+    nw = Network([VertexModel(ScaledOutput(name=:scaledout), [:i], [:y]; vidx=1)], EdgeModel[])
+    set_default!(nw, VIndex(1, :y), -2.0)
+    @test NWState(nw; guess=false)[VIndex(1, :x)] ≈ 2.0
 end
