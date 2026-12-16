@@ -621,10 +621,11 @@ function extend_knowns_by_formulas!(knowns, cf, formulas::Vector{InitFormula};
                                     am=get_aliasmap(cf), t=NaN, targets=nothing,
                                     error_unresolvable=true, provenance=nothing,
                                     verbose=false, io=stdout)
+    settable = settable_symbols(cf)
+    hasvalue = s -> haskey(knowns, s)
     # collect rules (user formulas + obs rules)
-    rules = _resolution_rules(cf, formulas, am, s -> haskey(knowns, s))
+    rules = _resolution_rules(cf, formulas, am, hasvalue, something(targets, settable))
     isempty(rules) && return knowns
-    settable = settable_symbols(cf)   # after the guard: nothing above it needs the set
     if isnothing(targets)
         # include outputs of user formulas in targets so no user rule is dropped
         targets = settable ∪ Set(s for r in rules if _is_user_rule(r) for s in r.outsym)
@@ -664,12 +665,13 @@ guesses are inconsistent by construction.
 function extend_guesses_by_formulas!(guesses, defaults, cf, formulas::Vector{GuessFormula};
                                      am=get_aliasmap(cf), t=NaN, targets=nothing,
                                      error_unresolvable=true, verbose=false, io=stdout)
-    # collect rules (user formulas + obs rules) before anything else, so a component with
-    # nothing to resolve pays for neither the seed nor the settable set
-    rules = _resolution_rules(cf, formulas, am, s -> haskey(guesses, s) || haskey(defaults, s))
-    isempty(rules) && return guesses
     settable = settable_symbols(cf)
     isnothing(targets) && (targets = settable)
+    # collect rules (user formulas + obs rules) before anything else, so a component with
+    # nothing to resolve does not pay for the seed
+    hasvalue = s -> haskey(guesses, s) || haskey(defaults, s)
+    rules = _resolution_rules(cf, formulas, am, hasvalue, targets)
+    isempty(rules) && return guesses
 
     # layered seed, `defaults` over `guesses` — the same lookup the guess pass always had
     seed = Dict{Symbol,Float64}(guesses)
@@ -725,14 +727,14 @@ function _print_resolution(res, rules, knowns, settable; io, type="InitFormula",
 end
 
 """
-    _resolution_rules(cf, formulas, am, hasvalue) -> Vector{ResolutionRule}
+    _resolution_rules(cf, formulas, am, hasvalue, targets) -> Vector{ResolutionRule}
 
 The rule bucket to apply. Init stays cheap when there is nothing to resolve, so the bucket is
 non-empty only if
 
 - the user provided a formula, or
-- some state or parameter has no value yet. Without a formula the rules can only fill what is
-  still open, e.g. the state `x` of `y ~ -x` from a `default` on `y`.
+- some target has no value yet. Without a formula the rules can only fill what is still open,
+  e.g. the state `x` of `y ~ -x` from a `default` on `y`.
 
 `hasvalue(s)` answers "does `s` carry a value". This runs per component on every `NWState`, so
 it must not build anything.
@@ -740,12 +742,11 @@ it must not build anything.
 Obs rules go first so a user formula wins the arbitration between two rules ready in the same
 pass.
 """
-function _resolution_rules(cf, formulas, am, hasvalue)
+function _resolution_rules(cf, formulas, am, hasvalue, targets)
     # return early if everything is settled already
     if isempty(formulas)
-        open_state = any(!hasvalue, sym(cf))
-        open_param = any(s -> !hasvalue(s) && !is_unused(cf, s), psym(cf))
-        if !open_state && !open_param
+        open_target = any(s -> !hasvalue(s) && !is_unused(cf, s), targets)
+        if !open_target
             return ResolutionRule[]
         end
     end

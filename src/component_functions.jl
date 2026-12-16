@@ -272,6 +272,7 @@ struct VertexModel <: ComponentModel
     # cached symbol collections
     _outsym_flat::Vector{Symbol} # outsyms as they appear in outbuf
     _obssym_all::Vector{Symbol}  # collection of true "observed" (flat_out\statesym) ∪ obssym
+    _settable::Set{Symbol}       # states, parameters, inputs and outputs
 end
 """
     VertexModel(; kwargs...)
@@ -329,6 +330,7 @@ struct EdgeModel <: ComponentModel
     # cached symbol collections
     _outsym_flat::Vector{Symbol} # outsyms as they appear in outbuf
     _obssym_all::Vector{Symbol}  # collection of true "observed" (flat_out\statesym) ∪ obssym
+    _settable::Set{Symbol}       # states, parameters, inputs and outputs
 end
 """
     EdgeModel(; kwargs...)
@@ -993,18 +995,23 @@ Base.@nospecializeinfer function _fill_defaults(T, @nospecialize(kwargs))
     end
 
     ####
-    #### Cached outsymflat/outsymall
+    #### Cached outsymflat/outsymall/settable
     ####
     _outsym_flat = flatten_sym(outsym)
     dict[:_outsym_flat] = _outsym_flat
 
     dict[:_obssym_all] = setdiff(_outsym_flat, sym) ∪ obssym
 
+    _settable = Set{Symbol}(sym)
+    union!(_settable, psym, _outsym_flat)
+
     insym = dict[:insym]
     if !isnothing(insym)
         insym_flat = flatten_sym(insym)
         dict[:_obssym_all] = dict[:_obssym_all] ∪ insym_flat
+        union!(_settable, insym_flat)
     end
+    dict[:_settable] = _settable
 
     ####
     #### External Inputs
