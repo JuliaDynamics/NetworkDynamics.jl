@@ -1909,8 +1909,8 @@ end
                              constrain_obs_defaults=true, verbose=false, io=buf)
     catch e; e; end
     @test err isa NetworkDynamics.ComponentInitError
-    @test contains(sprint(showerror, err), "contradict")
-    @test contains(err.msg, ":o - 9: residual [-1] for o = 8")
+    @test contains(sprint(showerror, err), "fully determined by fixed symbols")
+    @test contains(err.msg, "pinned observable :o = 9, but the other values give 8")
 
     # (8) without obsrules nothing is derived, so every observable default becomes a row
     vm_plain = VertexModel(; f=(du, u, in, p, t) -> (du[1] = in[1] - p[1] * u[1]),
@@ -2080,8 +2080,8 @@ end
         e
     end
     @test err isa NetworkDynamics.ComponentInitError
-    @test contains(err.msg, ":u - 3.0: residual [-1] for u = 2")
-    @test contains(err.msg, "for i1 = 1")
+    @test contains(err.msg, ":u - 3.0 evaluates to -1 (u = 2)")
+    @test contains(err.msg, "(i1 = 1)")
     @test !contains(String(take!(buf)), "Created NonlinearLeastSquaresProblem")
     # unless the tolerance allows it
     s = initialize_component(vm; default_overrides=fixed, verbose=false, io=buf, tol=Inf,

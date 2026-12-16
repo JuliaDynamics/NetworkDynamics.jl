@@ -494,12 +494,20 @@ function prune_trivial_conditions(cf, constraints, defaults; t, tol, verbose, io
     end
     if !isempty(broken)
         rows = map(broken) do c
-            res = join(str_significant.(_constant_residual(c, known); sigdigits=5), ", ")
-            vals = join(("$s = $(str_significant(known[s]; sigdigits=5))" for s in c.sym), ", ")
-            "  $(_oneline(c)): residual [$res] for $vals"
+            if c isa InitConstraint{ObservePin}
+                pin = c.f
+                pinned = str_significant(pin.val; sigdigits=5)
+                derived = str_significant(known[pin.sym]; sigdigits=5)
+                "  pinned observable $(repr(pin.sym)) = $pinned, but the other values give $derived"
+            else
+                res = str_significant.(_constant_residual(c, known); sigdigits=5)
+                resstr = length(res) == 1 ? only(res) : "[" * join(res, ", ") * "]"
+                vals = join(("$s = $(str_significant(known[s]; sigdigits=5))" for s in c.sym), ", ")
+                "  $(_oneline(c)) evaluates to $resstr ($vals)"
+            end
         end
-        throw(ComponentInitError("Init constraints contradict the known values they read:\n" *
-                                 join(rows, "\n")))
+        throw(ComponentInitError("InitConstraints are fully determined by fixed symbols but not \
+                                  zero:\n" * join(rows, "\n")))
     end
 
     Ntrivial = count_trivial_rows(cf, defaults; t)
@@ -766,10 +774,7 @@ function initialize_component(cf;
         # each observable with a value becomes a constraint, sorted for a deterministic row order
         pins = sort!([s for s in keys(defaults) if s ∈ obssym(cf)])
         for s in pins
-            val = defaults[s]
-            # recipe for pretty print on error
-            recipe = "@initconstraint begin\n    $(repr(s)) - $(str_significant(val; sigdigits=5))\nend"
-            push!(constraints, InitConstraint((res, u) -> (res[1] = u[s] - val; nothing), [s], 1, recipe))
+            push!(constraints, InitConstraint(ObservePin(s, defaults[s])))
         end
         if verbose && !isempty(pins)
             N, constraints_str = maybe_plural(length(pins), "constraint")

@@ -97,6 +97,14 @@ end
 
 dim(c::InitConstraint) = c.dim
 
+# The constraint `obs - value` of a pinned observable.
+struct ObservePin
+    sym::Symbol
+    val::Float64
+end
+(pin::ObservePin)(res, u) = (res[1] = u[pin.sym] - pin.val; nothing)
+InitConstraint(pin::ObservePin) = InitConstraint(pin, [pin.sym], 1)
+
 (c::InitConstraint)(res, u) = c.f(res, SymbolicView(u, c.sym))
 
 function Base.show(io::IO, ::MIME"text/plain", @nospecialize(c::InitConstraint))
