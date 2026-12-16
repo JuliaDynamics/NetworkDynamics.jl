@@ -259,7 +259,6 @@ function prep_initiconstraint(cm::ComponentModel, c::InitConstraint, chunksize)
         nothing
     end
 end
-prep_initiconstraint(cm::ComponentModel, c::Nothing, _) = (args...) -> nothing
 
 """
 Returns a function, which collects all the symbols required for InitConstraint.
@@ -945,15 +944,3 @@ function collect_as(::Type{T}, @nospecialize(xs...)) where {T}
     end
     list
 end
-
-merge_initconstraints(::Nothing, ::Nothing) = nothing
-merge_initconstraints(::Nothing, c::InitConstraint) = c
-merge_initconstraints(::Nothing, cs) = InitConstraint(cs...)
-
-merge_initconstraints(c ::InitConstraint, ::Nothing) = c
-merge_initconstraints(cA::InitConstraint, cB::InitConstraint) = InitConstraint(cA, cB)
-merge_initconstraints(c ::InitConstraint, cs) = InitConstraint(c, cs...)
-
-merge_initconstraints(cs, ::Nothing) = InitConstraint(cs...)
-merge_initconstraints(cs, c::InitConstraint) = InitConstraint(cs..., c)
-merge_initconstraints(csA, csB) = InitConstraint(csA..., csB...)

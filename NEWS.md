@@ -19,11 +19,17 @@
 - `find_fixpoint` throws right away when the start contains `NaN` states and names them. The
   symbol lists in its errors are cut after 5 entries.
 - `constrain_obs_defaults=true` also constrains observables written by init formulas. An observable
-  which the other values already fix gets no constraint, it is checked before the solve instead.
-- Fix: `alg_kwargs` of `initialize_component` now reach the default solver algorithm
+  which the other values already fix gets no constraint, it is checked before the solve instead
+  ([#463]).
+- The component initialization no longer counts equations without a free variable, e.g. the
+  output equation of a fixed state, so it warns about more underconstrained problems. An
+  `InitConstraint` which only reads known values is left out of the solve if it holds and is an
+  error otherwise ([#463]).
+- Fix: `alg_kwargs` of `initialize_component` now reach the default solver algorithm ([#463])
 
 [#460]: https://github.com/JuliaDynamics/NetworkDynamics.jl/pull/460
 [#461]: https://github.com/JuliaDynamics/NetworkDynamics.jl/pull/461
+[#463]: https://github.com/JuliaDynamics/NetworkDynamics.jl/pull/463
 
 ## v1.5.0 Changelog
 

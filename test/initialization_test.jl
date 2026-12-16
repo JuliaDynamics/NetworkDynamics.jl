@@ -883,7 +883,7 @@ end
     # test if the whole observable stuff is allocation free
     prob, _ = NetworkDynamics.initialization_problem(
         vm, get_guesses_dict(vm), get_defaults_dict(vm), get_bounds_dict(vm),
-        InitConstraint(get_initconstraints(vm)...);
+        InitConstraint[get_initconstraints(vm)...];
         apply_bound_transformation=true);
     du = zeros(length(prob.f.resid_prototype));
     b = @b $(prob.f.f)($du, $(prob.u0), nothing) evals=2
@@ -1757,10 +1757,12 @@ end
     # underdetermined. i1/i2 are observables the obs rules cannot invert (bilinear in P and u).
     vm = VertexModel(TwoInjObs(name=:twoinj), [:i], [:u])
     overrides = Dict(:u => 2.0, :i => 3.0, :i1 => 1.0)
-    # the observables a verbose init log lists as constraint rows
+    # the pinned observables whose constraint reaches the solve, read from a verbose init log
     function constrained_obs(out)
-        m = match(r"Constrain observable defaults:\n((?:   - .*\n)*)", out)
-        isnothing(m) ? Symbol[] : [Symbol(r[1]) for r in eachmatch(r":(\S+) ", m[1])]
+        injected = match(r"additional constraints? for pinned observables? (.*)\n", out)
+        dropped = match(r"drop trivial constraint on (.*)\n", out)
+        syms(m) = isnothing(m) ? Symbol[] : [Symbol(r[1]) for r in eachmatch(r":([^\s,]+)", m[1])]
+        setdiff(syms(injected), syms(dropped))
     end
 
     # (1) the override on i1 fixes the split
@@ -1801,6 +1803,7 @@ end
     s = initialize_component(vm; default_overrides=overrides, additional_initformula=f,
                              constrain_obs_defaults=true, verbose=true, io=buf)
     out = String(take!(buf))
+    @test contains(out, "Inject 2 additional constraints for pinned observables :i1, :i2\n")
     @test constrained_obs(out) == [:i1, :i2]
     @test s[:P1] ≈ 0.5
     @test s[:P2] ≈ 1.0
@@ -1907,6 +1910,7 @@ end
     catch e; e; end
     @test err isa NetworkDynamics.ComponentInitError
     @test contains(sprint(showerror, err), "contradict")
+    @test contains(err.msg, ":o - 9: residual [-1] for o = 8")
 
     # (8) without obsrules nothing is derived, so every observable default becomes a row
     vm_plain = VertexModel(; f=(du, u, in, p, t) -> (du[1] = in[1] - p[1] * u[1]),
@@ -1962,4 +1966,118 @@ end
     @test s[VIndex(1, :P2)] ≈ -0.5
     s_off = initialize_componentwise(nw; default_overrides=nw_overrides)
     @test !(s_off[VIndex(1, :P1)] ≈ 0.5)
+end
+
+@component function ObsInEq(; name, defaults...)
+    vars = @variables begin
+        x(t), [output=true]
+        i(t), [input=true]
+        z(t), [guess=1]
+        o(t)
+    end
+    params = @parameters begin
+        K, [guess=1]
+    end
+    eqs = [
+        o ~ 2 * x
+        Dt(x) ~ o - i
+        Dt(z) ~ K - z
+    ]
+    sys = System(eqs, t, vars, params; name)
+    set_mtk_defaults(sys, defaults)
+end
+
+@testset "equations and constraints without a free variable" begin
+    buf = IOBuffer()
+    function verdict(vm, defaults; kwargs...)
+        initialize_component(vm; default_overrides=defaults, verbose=true, io=buf, kwargs...)
+        out = String(take!(buf))
+        m = match(r"Initialization problem is (fully constrained|\w+constrained) \((.*?)\)", out)
+        trivial = match(r"(\d+) component equations? contains? no free variable", out)
+        (m[1], m[2], isnothing(trivial) ? 0 : parse(Int, trivial[1]))
+    end
+
+    # u is state and output. With a default on it the output equation holds no free variable,
+    # so the state equation alone has to fix both P1 and P2.
+    vm = VertexModel(TwoInjObs(name=:twoinj), [:i], [:u])
+    @test NetworkDynamics.get_metadata(vm, :eqsyms) == [[:i, :i1, :i2]]
+    @test NetworkDynamics.get_metadata(vm, :outputeqsyms) == [[:u]]
+    base = Dict(:u => 2.0, :i => 3.0)
+    @test verdict(vm, base) ==
+        ("underconstrained", "2 vars for 1 equations", 1)
+    @test verdict(vm, Dict(base..., :P1 => 0.5)) ==
+        ("fully constrained", "1 vars for 1 equations", 1)
+    # the warning also shows without verbose
+    initialize_component(vm; default_overrides=base, verbose=false, io=buf)
+    @test contains(String(take!(buf)), "underconstrained (2 vars for 1 equations")
+    # with u free it is a duplicated unknown, tied by the output equation
+    @test verdict(vm, Dict(:i => 3.0, :P1 => 0.5, :P2 => 1.0); guess_overrides=Dict(:u => 1.0)) ==
+        ("fully constrained", "2 vars for 2 equations", 0)
+
+    # a state equation can be the one without a free variable: x, i and P fix it, y is left
+    vm_out = VertexModel(OutputObs(name=:outobs), [:i], [:y])
+    @test NetworkDynamics.get_metadata(vm_out, :eqsyms) == [[:P, :i, :x]]
+    @test NetworkDynamics.get_metadata(vm_out, :outputeqsyms) == [[:x, :y]]
+    @test verdict(vm_out, Dict(:i => 4.0, :x => 2.0, :P => 2.0); guess_overrides=Dict(:y => 1.0)) ==
+        ("fully constrained", "1 vars for 1 equations", 1)
+    # with a default on y instead, the output equation has to fix x
+    @test verdict(vm_out, Dict(:i => 4.0, :y => 4.0)) == ("fully constrained", "2 vars for 2 equations", 0)
+
+    # an observable in an equation is known once the rules derive it: o follows from x, so the
+    # equation of x holds no free variable
+    vm_obs = VertexModel(ObsInEq(name=:obsineq), [:i], [:x])
+    @test sym(vm_obs) == [:z, :x]
+    @test NetworkDynamics.get_metadata(vm_obs, :eqsyms) == [[:K, :z], [:i, :o]]
+    @test verdict(vm_obs, Dict(:x => 2.0, :i => 4.0)) ==
+        ("underconstrained", "2 vars for 1 equations", 2)
+
+    # a model without the symbol lists counts every row
+    vm_plain = VertexModel(; f=(du, u, in, p, t) -> (du[1] = in[1] - p[1] * u[1]),
+                           g=1, sym=[:u], psym=[:P1], insym=[:i])
+    @test !NetworkDynamics.has_metadata(vm_plain, :eqsyms)
+    @test verdict(vm_plain, base; guess_overrides=Dict(:P1 => 1.0)) ==
+        ("overconstrained", "1 vars for 2 equations", 0)
+
+    # a constraint which reads only known values and holds is left out
+    fixed = Dict(base..., :P1 => 0.5)
+    for (c, s) in (@initconstraint(:u - 2.0) => :u, @initconstraint(:i1 - 1.0) => :i1)
+        state = initialize_component(vm; default_overrides=fixed, additional_initconstraint=c,
+                                     verbose=true, io=buf)
+        out = String(take!(buf))
+        @test contains(out, "drop trivial constraint on :$s\n")
+        @test contains(out, "fully constrained (1 vars for 1 equations")
+        @test state[:P2] ≈ 1.0
+    end
+    # one that only misses by roundoff holds after scaling
+    for c in (@initconstraint(1e6*(:u - 2.0)), @initconstraint(:big - 1e6*:u/2))
+        big = VertexModel(; f=(du, u, in, p, t) -> (du[1] = in[1] - p[1] * u[1]), g=1,
+                          sym=[:u], psym=[:P1, :big], insym=[:i])
+        near = Dict(:u => 2.0 + 1e-12, :i => 3.0, :big => 1e6 + 1e-5)
+        s = initialize_component(big; default_overrides=near, guess_overrides=Dict(:P1 => 1.0),
+                                 additional_initconstraint=c, verbose=true, io=buf)
+        @test contains(String(take!(buf)), r"drop trivial constraint on :u|drop 1 trivial constraint on multiple variables")
+        @test s[:P1] ≈ 1.5
+    end
+    # one that does not hold fails before the solve, all of them are named
+    err = try
+        initialize_component(vm; default_overrides=fixed, verbose=true, io=buf,
+            additional_initconstraint=(@initconstraint(:u - 3.0), @initconstraint(1e6*(:i1 - 2.0))))
+    catch e
+        e
+    end
+    @test err isa NetworkDynamics.ComponentInitError
+    @test contains(err.msg, ":u - 3.0: residual [-1] for u = 2")
+    @test contains(err.msg, "for i1 = 1")
+    @test !contains(String(take!(buf)), "Created NonlinearLeastSquaresProblem")
+    # unless the tolerance allows it
+    s = initialize_component(vm; default_overrides=fixed, verbose=false, io=buf, tol=Inf,
+                             additional_initconstraint=@initconstraint(:u - 3.0))
+    @test s[:P2] ≈ 1.0
+    # one that reads a free variable stays in as well
+    s = initialize_component(vm; default_overrides=base, verbose=true, io=buf,
+                             additional_initconstraint=@initconstraint(:i1 - 1.0))
+    out = String(take!(buf))
+    @test !contains(out, "drop trivial")
+    @test contains(out, "fully constrained (2 vars for 2 equations")
+    @test s[:P1] ≈ 0.5
 end

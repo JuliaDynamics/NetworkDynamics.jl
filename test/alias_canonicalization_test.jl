@@ -812,8 +812,13 @@ end
             :gov₊x = :gov₊Pm
             :gov₊Pref = :gov₊Pm + :gov₊Kg*:machine₊ω
         end
-        obsrows(out) = (m = match(r"Constrain observable defaults:\n((?:   - .*\n)*)", out);
-                        isnothing(m) ? Symbol[] : [Symbol(r[1]) for r in eachmatch(r":(\S+) ", m[1])])
+        # the pinned observables whose constraint reaches the solve
+        function obsrows(out)
+            injected = match(r"additional constraints? for pinned observables? (.*)\n", out)
+            dropped = match(r"drop trivial constraint on (.*)\n", out)
+            syms(m) = isnothing(m) ? Symbol[] : [Symbol(r[1]) for r in eachmatch(r":([^\s,]+)", m[1])]
+            setdiff(syms(injected), syms(dropped))
+        end
         Pm = -(1.0*0.5 + 0.2*(-0.1))
 
         fMweak = @initformula weak=true begin
