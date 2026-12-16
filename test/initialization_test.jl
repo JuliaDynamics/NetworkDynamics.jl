@@ -1412,57 +1412,51 @@ end
     end
 end
 
-@testset "Test combining of formulas" begin
-    using NetworkDynamics: collect_formulas
+@testset "Test collecting of formulas and constraints" begin
+    using NetworkDynamics: collect_as
     f1 = @initformula :foo = :bar
     f2 = @initformula :baz = :qux
-    tup = (f1, f2)
-    arr = [f1, f2]
+    single_and_collections = [nothing => [], f1 => [f1], (f1, f2) => [f1, f2], [f1, f2] => [f1, f2]]
 
-    # test all combinations
-    @test collect_formulas(nothing, nothing) === nothing
-    @test collect_formulas(nothing, f1) == [f1]
-    @test collect_formulas(nothing, tup) == [f1, f2]
-    @test collect_formulas(nothing, arr) == [f1, f2]
-    @test collect_formulas(f1, nothing) == [f1]
-    @test collect_formulas(f1, f1) == [f1, f1]
-    @test collect_formulas(f1, tup) == [f1, f1, f2]
-    @test collect_formulas(f1, arr) == [f1, f1, f2]
-    @test collect_formulas(tup, nothing) == [f1, f2]
-    @test collect_formulas(tup, f1) == [f1, f2, f1]
-    @test collect_formulas(tup, tup) == [f1, f2, f1, f2]
-    @test collect_formulas(tup, arr) == [f1, f2, f1, f2]
-    @test collect_formulas(arr, nothing) == [f1, f2]
-    @test collect_formulas(arr, f1) == [f1, f2, f1]
-    @test collect_formulas(arr, tup) == [f1, f2, f1, f2]
-    @test collect_formulas(arr, arr) == [f1, f2, f1, f2]
+    for (a, la) in single_and_collections, (b, lb) in single_and_collections
+        list = collect_as(InitFormula, a, b)
+        @test list isa Vector{InitFormula}
+        @test list == vcat(la, lb)
+    end
+
+    # the result is a new vector, also for a single input
+    arr = InitFormula[f1]
+    push!(collect_as(InitFormula, arr), f2)
+    @test arr == [f1]
+
+    # wrong type
+    @test_throws MethodError collect_as(InitConstraint, f1)
+    @test_throws MethodError collect_as(InitConstraint, [f1])
 end
 
-@testset "Test cobining of constraints" begin
-    using NetworkDynamics: merge_initconstraints
+@testset "Test fusing of constraints" begin
+    using NetworkDynamics: fuse_initconstraints, dim
     c1 = @initconstraint :x + :y
     c2 = @initconstraint :y - :z
-    tup = (c1, c2)
-    arr = [c1, c2]
 
-    similar_enough(a::InitConstraint, b::InitConstraint) =
-        a.sym == b.sym && a.dim == b.dim && a.prettyprint == b.prettyprint
+    @test fuse_initconstraints(InitConstraint[c1]) === c1
+    fused = fuse_initconstraints(InitConstraint[c1, c2])
+    @test fused.sym == [:x, :y, :z]
+    @test dim(fused) == 2
 
-    @test merge_initconstraints(nothing, nothing) === nothing
-    @test merge_initconstraints(nothing, c1) == InitConstraint(c1)
-    @test similar_enough(merge_initconstraints(nothing, arr), InitConstraint(c1, c2))
-    @test similar_enough(merge_initconstraints(c1, nothing), InitConstraint(c1))
-    @test similar_enough(merge_initconstraints(c1, c1), InitConstraint(c1, c1))
-    @test similar_enough(merge_initconstraints(c1, tup), InitConstraint(c1, c1, c2))
-    @test similar_enough(merge_initconstraints(c1, arr), InitConstraint(c1, c1, c2))
-    @test similar_enough(merge_initconstraints(tup, nothing), InitConstraint(c1, c2))
-    @test similar_enough(merge_initconstraints(tup, c1), InitConstraint(c1, c2, c1))
-    @test similar_enough(merge_initconstraints(tup, tup), InitConstraint(c1, c2, c1, c2))
-    @test similar_enough(merge_initconstraints(tup, arr), InitConstraint(c1, c2, c1, c2))
-    @test similar_enough(merge_initconstraints(arr, nothing), InitConstraint(c1, c2))
-    @test similar_enough(merge_initconstraints(arr, c1), InitConstraint(c1, c2, c1))
-    @test similar_enough(merge_initconstraints(arr, tup), InitConstraint(c1, c2, c1, c2))
-    @test similar_enough(merge_initconstraints(arr, arr), InitConstraint(c1, c2, c1, c2))
+    # no constraints give one without rows
+    empty_c = fuse_initconstraints(InitConstraint[])
+    @test dim(empty_c) == 0
+    vm = VertexModel(f=(dx, x, e, p, t) -> (dx[1] = -x[1] + e[1]; nothing), g=1,
+                     sym=[:x => 1.0], insym=[:e => 1.0], outsym=[:o => 1.0])
+    @test init_residual(vm) == 0
+    @test init_residual(vm; initconstraint=empty_c) == 0
+
+    # `nothing` falls back to the constraints in the metadata, an empty one does not
+    set_initconstraint!(vm, @initconstraint :x - 3)
+    @test init_residual(vm) ≈ 2
+    @test init_residual(vm; initconstraint=empty_c) == 0
+    @test init_residual(vm; initconstraint=InitConstraint[]) == 0
 end
 
 @testset "test error messages while initialization" begin

@@ -145,6 +145,6 @@ _as_initformula_dict(d::AbstractDict) = Dict{SymbolicIndex,Any}(d)
 
 function _merge_formulas!(merged, idx, formulas)
     isempty(formulas) && return merged
-    merged[idx] = collect_formulas(get(merged, idx, nothing), formulas)
+    merged[idx] = collect_as(InitFormula, get(merged, idx, nothing), formulas)
     merged
 end

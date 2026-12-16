@@ -34,9 +34,14 @@ Limitation: All subconstraints need to use `Symbol` indices internally, i.e. u[:
 """
 function InitConstraint(subconstraints::InitConstraint...)
     isempty(subconstraints) && throw(ArgumentError("At least one subconstraint must be provided"))
-    if length(subconstraints) == 1
-        return only(subconstraints)
-    end
+    fuse_initconstraints(collect(InitConstraint, subconstraints))
+end
+
+# Stack the constraints into a single one. No constraints give one of dimension zero, which
+# adds no rows.
+function fuse_initconstraints(subconstraints::Vector{InitConstraint})
+    isempty(subconstraints) && return InitConstraint((res, u) -> nothing, Symbol[], 0)
+    length(subconstraints) == 1 && return only(subconstraints)
 
     all_syms = unique!(reduce(vcat, c.sym for c in subconstraints))
     total_dim = sum(dim(c) for c in subconstraints)
@@ -611,7 +616,7 @@ parameters. With `t=NaN` no time is given, and a rule reading `:t` simply does n
 
 See [`_resolution_rules`](@ref) for when the pass runs at all.
 """
-function extend_knowns_by_formulas!(knowns, cf, formulas;
+function extend_knowns_by_formulas!(knowns, cf, formulas::Vector{InitFormula};
                                     am=get_aliasmap(cf), t=NaN, targets=nothing,
                                     error_unresolvable=true, verbose=false, io=stdout)
     # collect rules (user formulas + obs rules)
@@ -653,7 +658,7 @@ Anything the init pass determined is off limits here. A guess formula may overwr
 guess, an observed equation may only fill a symbol nothing else reached. Conflicts are ignored,
 guesses are inconsistent by construction.
 """
-function extend_guesses_by_formulas!(guesses, defaults, cf, formulas;
+function extend_guesses_by_formulas!(guesses, defaults, cf, formulas::Vector{GuessFormula};
                                      am=get_aliasmap(cf), t=NaN, targets=nothing,
                                      error_unresolvable=true, verbose=false, io=stdout)
     # collect rules (user formulas + obs rules) before anything else, so a component with
@@ -733,19 +738,16 @@ Obs rules go first so a user formula wins the arbitration between two rules read
 pass.
 """
 function _resolution_rules(cf, formulas, am, hasvalue)
-    hasformulas = !isnothing(formulas) && !isempty(formulas)
-    if !hasformulas && !any(hasvalue, obssym(cf))
+    if isempty(formulas) && !any(hasvalue, obssym(cf))
         return ResolutionRule[]
     end
 
     obsrules = get_obsrules(cf)
     rules = ResolutionRule[]
-    sizehint!(rules, length(obsrules) + (hasformulas ? length(formulas) : 0))
+    sizehint!(rules, length(obsrules) + length(formulas))
     append!(rules, obsrules)
-    if hasformulas
-        for f in formulas
-            push!(rules, ResolutionRule(f, am))
-        end
+    for f in formulas
+        push!(rules, ResolutionRule(f, am))
     end
     rules
 end
@@ -927,14 +929,18 @@ function _formula_row(s, val, prev; op, fixed=nothing, pin=false, label=nothing)
     ":$s &$op $v &$note &$via"
 end
 
-# Collects formulas from single formulas, tuples and vectors into a new vector (works for
-# InitFormula, GuessFormula, etc.)
-collect_formulas(::Nothing, ::Nothing) = nothing
-collect_formulas(::Nothing, f) = _formula_vec(f)
-collect_formulas(f, ::Nothing) = _formula_vec(f)
-collect_formulas(a, b) = vcat(_formula_vec(a), _formula_vec(b))
-_formula_vec(f::Union{InitFormula,GuessFormula}) = [f]
-_formula_vec(fs) = collect(fs)
+# One `Vector{T}` out of any mix of `nothing`, single `T`s and collections of them.
+function collect_as(::Type{T}, @nospecialize(xs...)) where {T}
+    list = T[]
+    for x in xs
+        if x isa T
+            push!(list, x)
+        elseif !isnothing(x)
+            append!(list, x)
+        end
+    end
+    list
+end
 
 merge_initconstraints(::Nothing, ::Nothing) = nothing
 merge_initconstraints(::Nothing, c::InitConstraint) = c
