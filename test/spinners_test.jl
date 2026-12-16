@@ -46,6 +46,61 @@ tasks_noerr = [t1, t2, t3, t4]
 @test_throws SubtaskError NetworkDynamics.run_plain(tasks)
 NetworkDynamics.run_plain(tasks_noerr)
 
+@testset "sequential output is streamed below a headline" begin
+    buf = IOBuffer()
+    sofar() = String(take!(copy(buf)))
+    seen = String[] # what is printed while the tasks still run
+
+    silent = SpinTask(io -> (push!(seen, sofar()); 1.0), "silent")
+    printing = SpinTask("prints") do io
+        print(io, "\n - first\n")
+        push!(seen, sofar())
+        print(io, " - second\n")
+        nothing
+    end
+    warning = SpinTask(io -> (print(io, " - warning"); 2.0), "warns ")
+    tasks = [silent, printing, warning]
+
+    NetworkDynamics.run_sequential(buf, tasks; verbose=true)
+    @test seen == ["silent ", "silent ✓ 1.0\nprints \n - first\n"]
+    @test String(take!(buf)) == """
+        silent ✓ 1.0
+        prints\x20
+         - first
+         - second
+         ✓
+
+        warns \x20
+         - warning
+         ✓ 2.0
+
+        """
+
+    # only tasks with output get a headline
+    empty!(seen)
+    NetworkDynamics.run_sequential(buf, tasks; verbose=false)
+    @test seen == ["", "prints \n - first\n"]
+    @test String(take!(buf)) == """
+        prints\x20
+         - first
+         - second
+         ✓
+
+        warns \x20
+         - warning
+         ✓ 2.0
+
+        """
+
+    failing = SpinTask(io -> error("intentional error"), "fails")
+    @test_throws ErrorException NetworkDynamics.run_sequential(buf, [failing]; verbose=false)
+    @test String(take!(buf)) == "fails ✗\n"
+
+    failing = SpinTask(io -> (println(io, " - hint"); error("intentional error")), "fails")
+    @test_throws ErrorException NetworkDynamics.run_sequential(buf, [failing]; verbose=false)
+    @test String(take!(buf)) == "fails \n - hint\n ✗\n"
+end
+
 #=
 not fancy printing test on ci
 @test_throws SubtaskError NetworkDynamics.run_fancy(tasks)
