@@ -1986,7 +1986,7 @@ end
                              verbose=true, io=buf)
     out = String(take!(buf))
     @test contains(out, "Inject 1 additional constraint for pinned observables :i1\n")
-    @test contains(out, "overconstrained (2 vars for 3 equations)")
+    @test contains(out, "overconstrained (2 vars for 3 equations, structural rank 2)")
     @test s[:P1] ≈ 0.5
     @test s[:P2] ≈ 1.0
     @test !contains(out, "differ from their specified values")
@@ -2143,11 +2143,11 @@ end
     @test verdict(vm, base) ==
         ("underconstrained", "2 vars for 2 equations, structural rank 1", ":P1, :P2")
     @test verdict(vm, base; constraints=pins(:i1 => 1.0)) ==
-        ("overconstrained", "2 vars for 3 equations", "")
-    @test verdict(vm, Dict(base..., :P1 => 0.5)) == ("overconstrained", "1 vars for 2 equations", "")
+        ("overconstrained", "2 vars for 3 equations, structural rank 2", "")
+    @test verdict(vm, Dict(base..., :P1 => 0.5)) == ("overconstrained", "1 vars for 2 equations, structural rank 1", "")
     # with u free it is two unknowns tied by the output equation
     @test verdict(vm, Dict(:i => 3.0, :P1 => 0.5, :P2 => 1.0); guesses=Dict(:u => 1.0)) ==
-        ("fully constrained", "", "")
+        ("fully constrained", "2 vars for 2 equations, structural rank 2", "")
 
     # Pins on both injections give three equations for P1, P2 and P3, but only the sum of P2
     # and P3 is fixed.
@@ -2159,7 +2159,7 @@ end
         :P2 - 1.0
         :P3 - 0.5
     end
-    @test verdict(vm_split, base; constraints=InitConstraint[c]) == ("overconstrained", "3 vars for 4 equations", "")
+    @test verdict(vm_split, base; constraints=InitConstraint[c]) == ("overconstrained", "3 vars for 4 equations, structural rank 3", "")
     c = @initconstraint begin
         :i2 - 3.0
         2 * :i2 - 6.0
@@ -2186,7 +2186,7 @@ end
         ("underconstrained", "2 vars for 2 equations, structural rank 1", ":P, :Q")
     # with y free the state equation fixes it
     @test verdict(vm_out, Dict(:v => 2.0, :x => 1.0, :K => 4.0, :Q => 1.0)) ==
-        ("fully constrained", "", "")
+        ("fully constrained", "2 vars for 2 equations, structural rank 2", "")
     s = initialize_component(vm_out; default_overrides=Dict(fixed..., :Q => 1.0), verbose=false, io=buf)
     @test s[:P] ≈ 1.0
     # `ff_to_constraint` drops the MTK metadata, only the equations are counted
@@ -2208,14 +2208,15 @@ end
     @test (v, counts) == ("underconstrained", "6 vars for 6 equations, structural rank 5")
     @test contains(among, ":load₊Qset")
     @test verdict(vm_bus, Dict(bus..., :load₊Qset => 0.0); constraints=InitConstraint[busconstraint]) ==
-        ("overconstrained", "5 vars for 6 equations", "")
+        ("overconstrained", "5 vars for 6 equations, structural rank 5", "")
 
     # a component without the structural dependencies is only counted
     vm_plain = VertexModel(; f=(du, u, in, p, t) -> (du[1] = in[1] - (p[1] + p[2]) * u[1]),
                            g=1, sym=[:u], psym=[:P1, :P2], insym=[:i])
     @test isnothing(structural_rank(vm_plain, [:P1, :P2], InitConstraint[]))
     plain_guesses = Dict(:u => 1.0, :P1 => 1.0, :P2 => 1.0)
-    @test verdict(vm_plain, base; guesses=plain_guesses) == ("fully constrained", "", "")
+    @test verdict(vm_plain, base; guesses=plain_guesses) ==
+        ("fully constrained", "2 vars for 2 equations", "")
     @test verdict(vm_plain, Dict(:i => 3.0); guesses=plain_guesses) ==
         ("underconstrained", "4 vars for 2 equations", "")
 

@@ -433,12 +433,11 @@ function initialization_problem(cf::T,
         verbose && print_aligned_group(io, "Initialization problem is underconstrained ($counts). \
                                              Created NonlinearLeastSquaresProblem for:", freevar_rows)
     elseif Neqs == Nfree
-        verbose && print_aligned_group(io, "Initialization problem is fully constrained. \
+        verbose && print_aligned_group(io, "Initialization problem is fully constrained ($counts). \
                                              Created NonlinearLeastSquaresProblem for:", freevar_rows)
     else
-        verbose && print_aligned_group(io, "Initialization problem is overconstrained \
-                                             ($Nfree vars for $Neqs equations). Created \
-                                             NonlinearLeastSquaresProblem for:", freevar_rows)
+        verbose && print_aligned_group(io, "Initialization problem is overconstrained ($counts). \
+                                             Created NonlinearLeastSquaresProblem for:", freevar_rows)
     end
 
     # check rhs of system for obvious problems
