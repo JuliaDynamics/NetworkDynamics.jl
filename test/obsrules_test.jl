@@ -114,6 +114,9 @@ end
     symmetric = EdgeModel(Lib.StaticPowerLine(name=:line_mtk), [:srcθ], [:dstθ], Symmetric([:P]))
     @test NetworkDynamics.outsym_flat(symmetric) == [:P, :P]
     @test deps(symmetric).g == [Symbol[], [:K, :P, :active, :Δθ]]
+    analysis = NetworkDynamics.structural_rank(symmetric, [:P, :P, :K], NetworkDynamics.InitConstraint[])
+    @test analysis.rank == 2
+    @test analysis.undetermined == [:P, :K]
     directed = EdgeModel(Lib.StaticPowerLine(name=:line_mtk), [:srcθ], [:dstθ], Directed([:P]))
     @test NetworkDynamics.outsym_flat(directed) == [:P] # no src output, so no extra row
     @test deps(directed).g == [[:K, :P, :active, :Δθ]]

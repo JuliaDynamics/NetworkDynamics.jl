@@ -187,13 +187,17 @@ function initialization_problem(cf::T,
     defaults,
     guesses,
     bounds,
-    initconstraint=nothing;
+    initconstraints=InitConstraint[];
     t=NaN,
     apply_bound_transformation=true,
+    underconstrained=:error,
     verbose=true,
     io=stdout
 ) where {T<:ComponentModel}
     hasinsym(cf) || throw(ArgumentError("Component model must have `insym` set to support initialiation!"))
+    if underconstrained ∉ (:error, :warn, :ignore)
+        throw(ArgumentError("underconstrained has to be :error, :warn or :ignore, got $(repr(underconstrained))."))
+    end
 
     # The _m[s] suffix means a bitmask which indicate the free variables
     # the _fix[s] suffix means an array of same length as the symbols, which contains the fixed values
@@ -231,7 +235,8 @@ function initialization_problem(cf::T,
     iszero(Nfree) && return ((; u0=[]), identity)
 
     # check for additonal equations
-    additional_Neqs = isnothing(initconstraint) ? 0 : dim(initconstraint)
+    fused_initconstraint = fuse_initconstraints(initconstraints)
+    additional_Neqs = dim(fused_initconstraint)
 
     Neqs = dim(cf) + mapreduce(length, +, outfree_ms) + additional_Neqs
 
@@ -338,7 +343,7 @@ function initialization_problem(cf::T,
     pcache = DiffCache(zeros(pdim(cf)), chunksize)
 
     # generate a function to apply the additional constraints
-    additional_cf = prep_initiconstraint(cf, initconstraint, chunksize) #is noop for add_c == nothing
+    additional_cf = prep_initiconstraint(cf, fused_initconstraint, chunksize)
 
     fz = (dunl, unl, _) -> begin
         # apply the bound conserving transformation
@@ -398,17 +403,42 @@ function initialization_problem(cf::T,
 
     freevar_rows = [":$sym &(guess=$(str_significant(guess; sigdigits=5, phantom_minus=true)))"
                     for (sym, guess) in zip(freesym, uguess)]
-    if Neqs == Nfree
+    # Without the structural analysis every equation is assumed to count.
+    analysis = structural_rank(cf, freesym, initconstraints)
+    if isnothing(analysis)
+        srank = min(Neqs, Nfree)
+        counts = "$Nfree vars for $Neqs equations"
+        undetermined_str = ""
+    else
+        srank = analysis.rank
+        counts = "$Nfree vars for $Neqs equations, structural rank $srank"
+        N, variables = maybe_plural(Nfree - srank, "free variable")
+        candidates = join(repr.(analysis.undetermined), ", ")
+        undetermined_str = " The equations leave at least $N $variables undetermined, the \
+                             structural rank is only an upper bound. They are among \
+                             $candidates, a list which can name more variables than are open."
+    end
+    if srank < Nfree && underconstrained === :error
+        throw(ComponentInitError("Initialization problem is underconstrained ($counts).\
+                                  $undetermined_str Fix it with more defaults or init \
+                                  constraints, or pass underconstrained=:warn to solve it anyway."))
+    elseif srank < Nfree && underconstrained === :warn
+        printstyled(io, " - WARNING: Initialization problem is underconstrained ($counts). \
+                         Created NonlinearLeastSquaresProblem for:\n"; color=:yellow)
+        print_aligned_rows(io, freevar_rows)
+        if verbose && !isempty(undetermined_str)
+            println(io, " -", undetermined_str)
+        end
+    elseif srank < Nfree # underconstrained === :ignore
+        verbose && print_aligned_group(io, "Initialization problem is underconstrained ($counts). \
+                                             Created NonlinearLeastSquaresProblem for:", freevar_rows)
+    elseif Neqs == Nfree
         verbose && print_aligned_group(io, "Initialization problem is fully constrained. \
                                              Created NonlinearLeastSquaresProblem for:", freevar_rows)
-    elseif Neqs > Nfree
+    else
         verbose && print_aligned_group(io, "Initialization problem is overconstrained \
                                              ($Nfree vars for $Neqs equations). Created \
                                              NonlinearLeastSquaresProblem for:", freevar_rows)
-    else
-        printstyled(io, " - WARNING: Initialization problem is underconstrained ($Nfree vars \
-                         for $Neqs equations). Created NonlinearLeastSquaresProblem for:\n"; color=:yellow)
-        print_aligned_rows(io, freevar_rows)
     end
 
     # check rhs of system for obvious problems
@@ -495,6 +525,124 @@ function _dededuplicated_free_symbols(deduplicated, u)
 end
 
 """
+    structural_rank(cf, freesym, constraints)
+
+Upper bound for the rank of the init problem in the free variables, found by one maximum
+matching between equations and unknowns. The observables are unknowns as well, each with its
+observed equation as an extra row, so every equation reads its symbols as written.
+
+Returns the rank and the free variables among which something is left undetermined. Returns
+`nothing` without the `:structural_dependencies` metadata from the MTK extension, the symbols
+each equation of `f`, `g` and `obs` reads.
+"""
+function structural_rank(cf, freesym, constraints)
+    has_metadata(cf, :structural_dependencies) || return nothing
+    deps = get_metadata(cf, :structural_dependencies)
+    eqsyms, outputeqsyms, obseqsyms = deps.f, deps.g, deps.obs
+    outs = outsym_flat(cf)
+    if length(eqsyms) != dim(cf) || length(outputeqsyms) != length(outs) ||
+       length(obseqsyms) != length(obssym(cf))
+        error("The :structural_dependencies metadata of component $(repr(cf.name)) does not fit \
+               its equations. This is a bug, please open an issue.")
+    end
+
+    # the free variables (an output which is also a state is one column) and the observables
+    columns = vcat(unique(freesym), obssym(cf))
+    colidx = Dict(s => i for (i, s) in enumerate(columns))
+
+    # every equation as the list of symbols it reads
+    rowsyms = copy(eqsyms)
+    for (s, syms) in zip(outs, outputeqsyms)
+        s ∈ sym(cf) || push!(rowsyms, syms) # an output which is a state is tied to it trivially
+    end
+    append!(rowsyms, obseqsyms)
+    for c in constraints, _ in 1:dim(c)
+        push!(rowsyms, c.sym)
+    end
+
+    # the same as column indices, fixed symbols and time drop out
+    settable = settable_symbols(cf)
+    rows = Vector{Vector{Int}}(undef, length(rowsyms))
+    for (i, syms) in enumerate(rowsyms)
+        rows[i] = Int[]
+        for s in syms
+            if haskey(colidx, s)
+                push!(rows[i], colidx[s])
+            elseif s ∉ settable && s !== :t
+                return nothing # neither fixed nor an unknown, e.g. an external input
+            end
+        end
+    end
+
+    rowmatch, colmatch = maximum_matching(rows, length(columns))
+    unmatched = findall(iszero, colmatch)
+
+    # `reached`: the columns an alternating path from an unmatched column leads to, the part of
+    # the problem with too few rows
+    colrows = [Int[] for _ in columns]
+    for (r, row) in enumerate(rows), c in row
+        push!(colrows[c], r)
+    end
+    reached = falses(length(columns))
+    reached[unmatched] .= true
+    queue = copy(unmatched)
+    while !isempty(queue)
+        c = popfirst!(queue)
+        for r in colrows[c]
+            next = rowmatch[r]
+            reached[next] && continue
+            reached[next] = true
+            push!(queue, next)
+        end
+    end
+    undetermined = [s for (s, isreached) in zip(columns, reached) if isreached && s ∈ settable]
+
+    (; rank=length(freesym) - length(unmatched), undetermined)
+end
+
+"""
+    maximum_matching(rows, ncols) -> rowmatch, colmatch
+
+Maximum matching in the bipartite graph where row `i` is adjacent to the columns `rows[i]`.
+`rowmatch[i]` is the column matched to row `i`, `colmatch[j]` the row matched to column `j`,
+and 0 means unmatched.
+
+Each row gets one search for an augmenting path, breadth first.
+"""
+function maximum_matching(rows::Vector{Vector{Int}}, ncols)
+    rowmatch = zeros(Int, length(rows))
+    colmatch = zeros(Int, ncols)
+    parent = zeros(Int, ncols) # the row from which the search reached a column
+    for root in eachindex(rows)
+        fill!(parent, 0)
+        queue = [root]
+        free_col = 0
+        while !isempty(queue) && iszero(free_col)
+            r = popfirst!(queue)
+            for c in rows[r]
+                iszero(parent[c]) || continue
+                parent[c] = r
+                if iszero(colmatch[c])
+                    free_col = c
+                    break
+                end
+                push!(queue, colmatch[c])
+            end
+        end
+        # flip the path from the free column back to the root
+        c = free_col
+        while !iszero(c)
+            r = parent[c]
+            next = rowmatch[r]
+            rowmatch[r] = c
+            colmatch[c] = r
+            c = next
+        end
+    end
+    rowmatch, colmatch
+end
+
+"""
     initialize_component(cf;
                          defaults=get_defaults_dict(cf),
                          guesses=get_guesses_dict(cf),
@@ -506,6 +654,7 @@ end
                          additional_guessformula=nothing,
                          additional_initconstraint=nothing,
                          constrain_obs_defaults=false,
+                         underconstrained=:error,
                          verbose=true,
                          apply_bound_transformation=true,
                          t=NaN,
@@ -534,8 +683,10 @@ The function solves a nonlinear problem to find values for all free variables/pa
 - `additional_guessformula`: Additional guess formulas to apply beyond those in component metadata.
   GuessFormulas compute improved initial guesses for free variables, improving solver convergence.
 - `additional_initconstraint`: Additional initialization constraints to apply beyond those in component metadata
-- `constrain_obs_defaults`: Set to `true` to add the defaults on observables as init constraints.
-  By default they are only checked after the solve. Observables only written by init formulas stay checks.
+- `constrain_obs_defaults`: Set to `true` to turn the values on observables, from defaults or init
+  formulas, into init constraints. By default they are only checked after the solve.
+- `underconstrained=:error`: What happens if the equations cannot determine all free variables,
+  judged by their structure: `:error`, `:warn` or `:ignore`.
 - `verbose`: Whether to print information during initialization
 - `warn`: Whether to print warnings during initialization (default: `true`)
 - `apply_bound_transformation`: Whether to apply bound-conserving transformations
@@ -581,6 +732,7 @@ function initialize_component(cf;
                              additional_guessformula=nothing,
                              additional_initconstraint=nothing,
                              constrain_obs_defaults=false,
+                             underconstrained=:error,
                              writeback=nothing, # ignored, only for interface parity with the mutating version
                              verbose=true,
                              warn=true,
@@ -635,8 +787,8 @@ function initialize_component(cf;
     metadata_initformulas = has_initformula(cf) ? get_initformulas(cf) : nothing
     combined_initformulas = collect_as(InitFormula, metadata_initformulas, additional_initformula)
 
-    # observables with a default before the formula pass; they get a different warning,
-    # or an init constraint via opt-in
+    # observables with a default before the formula pass, the check after the solve names them
+    # apart from the ones written by formulas
     pre_formula_obs = Set(s for s in keys(defaults) if s ∈ obssym(cf))
 
     # seed `defaults` (default-only here) with everything the resolution graph derives
@@ -647,11 +799,18 @@ function initialize_component(cf;
     # second graph over the same obs rules, rooted in the full output of the init pass
     extend_guesses_by_formulas!(guesses, defaults, cf, combined_guessformulas; am, t, verbose, io)
 
-    metadata_constraint = has_initconstraint(cf) ? get_initconstraints(cf) : nothing
-    combined_constraint = merge_initconstraints(metadata_constraint, additional_initconstraint)
-    if constrain_obs_defaults && !isempty(pre_formula_obs)
-        obs_constraint = observable_default_constraint(pre_formula_obs, defaults; verbose, io)
-        combined_constraint = merge_initconstraints(combined_constraint, obs_constraint)
+    metadata_constraints = has_initconstraint(cf) ? get_initconstraints(cf) : nothing
+    constraints = collect_as(InitConstraint, metadata_constraints, additional_initconstraint)
+    if constrain_obs_defaults
+        # every observable default left after the check is pinned by a constraint of its own
+        drop_determined_obs_defaults!(defaults, cf; t, tol, verbose, io)
+        pinned = sort!([s for s in keys(defaults) if s ∈ obssym(cf)])
+        append!(constraints, (InitConstraint(ObservePin(s, defaults[s])) for s in pinned))
+        if verbose && !isempty(pinned)
+            N, constraints_str = maybe_plural(length(pinned), "constraint")
+            println(io, " - Inject $N additional $constraints_str for pinned observables \
+                          $(join(repr.(pinned), ", "))")
+        end
     end
 
     # optinally "return" the final defaults and guesses via keyword ref
@@ -662,9 +821,8 @@ function initialize_component(cf;
         _final_guesses[] = guesses
     end
 
-    prob, boundT! = initialization_problem(cf, defaults, guesses, bounds,
-                                          combined_constraint;
-                                          verbose, apply_bound_transformation, t, io)
+    prob, boundT! = initialization_problem(cf, defaults, guesses, bounds, constraints;
+                                          underconstrained, verbose, apply_bound_transformation, t, io)
 
     # Dictionary for complete state (defaults + initialized values)
     init_state = Dict{Symbol, Float64}()
@@ -717,7 +875,7 @@ function initialize_component(cf;
         end
         verbose && print_aligned_rows(io, solved_rows)
     else
-        res = init_residual(cf, init_state; t, initconstraint=combined_constraint)
+        res = init_residual(cf, init_state; t, initconstraint=constraints)
         verbose && printstyled(io, " - No free variables! Residual $(res)\n")
     end
     if residual isa Ref
@@ -728,12 +886,13 @@ function initialize_component(cf;
         # invariant (e.g. a `Dt(V_C) = (ω0/C)·Δi` row inflates a roundoff mismatch by ω0/C).
         # Only reject once the Jacobian-row-scaled residual, measured in state-space units,
         # also misses the tolerance. The Jacobian is worth computing only on this failure path.
-        scaled = _scaled_init_residual(cf, init_state; t, initconstraint=combined_constraint)
+        fused_constraint = fuse_initconstraints(constraints)
+        scaled = _scaled_init_residual(cf, init_state; t, initconstraint=fused_constraint)
         if isnothing(scaled) || !(scaled < tol)
             # name the original model equations that are still off, so the miss is actionable
             # from the error alone; the breakdown is best-effort and must never mask this error
             breakdown = try
-                "\n" * _residual_breakdown(cf, init_state; t, initconstraint=combined_constraint)
+                "\n" * _residual_breakdown(cf, init_state; t, initconstraint=fused_constraint)
             catch
                 ""
             end
@@ -762,11 +921,8 @@ function initialize_component(cf;
     # Check for broken observable defaults. This also verifies pinned observables: the
     # value a formula asserted must agree with what the final state actually produces,
     # otherwise the back-init recipe contradicts the model equations.
-    # Constrained observables were already part of the residual check above.
-    if constrain_obs_defaults
-        filter!(p -> p.first ∉ pre_formula_obs, observable_defaults)
-    end
-    if !isempty(observable_defaults) && warn
+    # With `constrain_obs_defaults` they were checked up front or are rows of the residual.
+    if !constrain_obs_defaults && !isempty(observable_defaults) && warn
         broken_obs = broken_observable_defaults(cf, init_state, observable_defaults; t)
         if !isempty(broken_obs)
             broken_msgs = map(broken_obs) do (sym, def, val)
@@ -784,25 +940,44 @@ function initialize_component(cf;
 end
 
 """
-    observable_default_constraint(pre_formula_obs, defaults; verbose, io)
+    drop_determined_obs_defaults!(defaults, cf; t, tol, verbose, io)
 
-Turn the observables which had a default before the init formulas into one `InitConstraint`
-`obs - value = 0`. The value is taken from `defaults` after the formulas, so a formula which
-overwrote the default sets the target.
+Remove the defaults on observables which the observed equations already compute from the
+settable defaults. Such a default carries no information, unless it disagrees, which throws a
+`ComponentInitError`. A default on an observable which cannot be computed this way stays.
 """
-function observable_default_constraint(pre_formula_obs, defaults; verbose=false, io=stdout)
-    obs = sort!(collect(pre_formula_obs))  # deterministic row order
-    vals = [defaults[s] for s in obs]
-    if verbose
-        rows = [":$s &= $(_valstring(v))" for (s, v) in zip(obs, vals)]
-        print_aligned_group(io, "Constrain observable defaults:", rows)
-    end
-    InitConstraint(obs, length(obs)) do res, u
-        for (i, s) in enumerate(obs)
-            res[i] = u[s] - vals[i]
+function drop_determined_obs_defaults!(defaults, cf; t, tol, verbose, io)
+    obs_defaults = sort!([s for s in keys(defaults) if s ∈ obssym(cf)])
+    isempty(obs_defaults) && return defaults
+
+    # walk the observed equations forward, starting from the settable defaults only
+    settable = settable_symbols(cf)
+    seed = Dict{Symbol,Float64}(s => v for (s, v) in defaults if s ∈ settable)
+    isnan(t) || (seed[:t] = t)
+    rules = filter(r -> !any(in(settable), r.outsym), get_obsrules(cf))
+    computed = resolve_rules(seed, rules; targets=Set(obs_defaults)).vals
+
+    dropped = Symbol[]
+    contradictions = String[]
+    for s in obs_defaults
+        val = get(computed, s, NaN)
+        isfinite(val) || continue
+        if isapprox(val, defaults[s]; atol=tol, rtol=1e-12)
+            push!(dropped, s)
+            delete!(defaults, s)
+        else
+            push!(contradictions, "  :$s = $(defaults[s]), but the other defaults give $val")
         end
-        nothing
     end
+    if !isempty(contradictions)
+        throw(ComponentInitError("Defaults on observables contradict the other defaults:\n" *
+                                 join(contradictions, "\n")))
+    end
+    if verbose && !isempty(dropped)
+        println(io, " - Drop observable defaults the other defaults determine already: \
+                      $(join(repr.(dropped), ", "))")
+    end
+    defaults
 end
 
 # Merge canonical overrides onto the canonical base dict. A `nothing` override removes the entry.
@@ -1224,6 +1399,7 @@ initialize_docstring = raw"""
         additional_guessformula=nothing,
         additional_initconstraint=nothing,
         constrain_obs_defaults=false,
+        underconstrained=:error,
         writeback=nothing,
         verbose=false,
         subverbose=false,
@@ -1261,6 +1437,8 @@ state again, as it is stored in the metadata.
 - `additional_initconstraint`: Dictionary mapping component indices (VIndex/EIndex) to additional initialization constraints.
 - `constrain_obs_defaults`: Whether defaults on observables become init constraints,
   see [`initialize_component`](@ref).
+- `underconstrained`: What happens for a component whose equations cannot determine all its free
+  variables, see [`initialize_component`](@ref).
 - `writeback`: Only for the mutating version: how each component stores its result,
   `:traditional` or `:snapshot`, see [`initialize_component!`](@ref).
 - `verbose`: Whether to print information about each component initialization
@@ -1312,6 +1490,7 @@ function _initialize_componentwise(
     additional_guessformula=nothing,
     additional_initconstraint=nothing,
     constrain_obs_defaults=false,
+    underconstrained=:error,
     writeback=nothing,
     verbose=false,
     subverbose=false,
@@ -1405,6 +1584,7 @@ function _initialize_componentwise(
                 additional_guessformula=_add_guessformula,
                 additional_initconstraint=_add_initconstraint,
                 constrain_obs_defaults=constrain_obs_defaults,
+                underconstrained=underconstrained,
                 writeback=writeback,
                 verbose=_subverbose,
                 warn=warn,
@@ -1444,6 +1624,7 @@ function _initialize_componentwise(
                 additional_guessformula=_add_guessformula,
                 additional_initconstraint=_add_initconstraint,
                 constrain_obs_defaults=constrain_obs_defaults,
+                underconstrained=underconstrained,
                 writeback=writeback,
                 verbose=_subverbose,
                 warn=warn,

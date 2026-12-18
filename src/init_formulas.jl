@@ -97,6 +97,14 @@ end
 
 dim(c::InitConstraint) = c.dim
 
+# The constraint `obs - value` of a pinned observable.
+struct ObservePin
+    sym::Symbol
+    val::Float64
+end
+(pin::ObservePin)(res, u) = (res[1] = u[pin.sym] - pin.val; nothing)
+InitConstraint(pin::ObservePin) = InitConstraint(pin, [pin.sym], 1)
+
 (c::InitConstraint)(res, u) = c.f(res, SymbolicView(u, c.sym))
 
 function Base.show(io::IO, ::MIME"text/plain", @nospecialize(c::InitConstraint))
@@ -941,15 +949,3 @@ function collect_as(::Type{T}, @nospecialize(xs...)) where {T}
     end
     list
 end
-
-merge_initconstraints(::Nothing, ::Nothing) = nothing
-merge_initconstraints(::Nothing, c::InitConstraint) = c
-merge_initconstraints(::Nothing, cs) = InitConstraint(cs...)
-
-merge_initconstraints(c ::InitConstraint, ::Nothing) = c
-merge_initconstraints(cA::InitConstraint, cB::InitConstraint) = InitConstraint(cA, cB)
-merge_initconstraints(c ::InitConstraint, cs) = InitConstraint(c, cs...)
-
-merge_initconstraints(cs, ::Nothing) = InitConstraint(cs...)
-merge_initconstraints(cs, c::InitConstraint) = InitConstraint(cs..., c)
-merge_initconstraints(csA, csB) = InitConstraint(csA..., csB...)

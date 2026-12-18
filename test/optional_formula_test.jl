@@ -151,10 +151,12 @@ end
 
 # i = -0.9, o = 0.2 leave the injector at x = pset = 0.9/(K*cos(0.2))
 XFIX = 0.9 / (2.0 * cos(0.2))
-bus_init(v) = (io = IOBuffer();
-               state = initialize_component(v; default_overrides=Dict(:i => -0.9, :o => 0.2),
-                                            verbose=true, io);
-               (state, String(take!(io))))
+function bus_init(v; kwargs...)
+    io = IOBuffer()
+    state = initialize_component(v; default_overrides=Dict(:i => -0.9, :o => 0.2),
+                                 verbose=true, io, kwargs...)
+    (state, String(take!(io)))
+end
 
 @testset "a provided input travels across a residual equation" begin
     v = csbus()
@@ -181,8 +183,8 @@ end
 
 @testset "two injectors leave the KCL genuinely uninvertible" begin
     # `0 ~ i + inj1₊j + inj2₊j` has two unresolved symbols, so nothing can split the current
-    # between them — this must stay skipped
-    _, log = bus_init(csbus(; names=(:inj1, :inj2)))
+    # between them — this must stay skipped, and the split stays open in the solve as well
+    _, log = bus_init(csbus(; names=(:inj1, :inj2)); underconstrained=:warn)
     @test occursin("skipped, it is optional and [:inj1₊j] never became known", log)
     @test occursin("skipped, it is optional and [:inj2₊j] never became known", log)
 end
