@@ -1051,6 +1051,14 @@ function _match_scaled_var(ex)
     (Float64(factor), getname(v))
 end
 
+# The names of the symbols an equation reads as written, sorted. The lhs of a differential
+# equation is not one of them, in steady state only the rhs is a condition.
+function equation_symbols(eq)
+    vars = collect(get_variables(eq.rhs))
+    isdifferential(eq.lhs) || append!(vars, get_variables(eq.lhs))
+    sort!(unique!(getname.(vars)))
+end
+
 """
     build_obsrules(obseqs, outputeqs, eqs, am::AliasMap, iv) -> Vector{ResolutionRule}
 
