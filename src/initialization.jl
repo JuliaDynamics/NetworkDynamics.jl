@@ -404,31 +404,21 @@ function initialization_problem(cf::T,
     freevar_rows = [":$sym &(guess=$(str_significant(guess; sigdigits=5, phantom_minus=true)))"
                     for (sym, guess) in zip(freesym, uguess)]
     # Without the structural analysis every equation is assumed to count.
-    analysis = structural_rank(cf, freesym, initconstraints)
-    if isnothing(analysis)
+    srank = structural_rank(cf, freesym, initconstraints)
+    if isnothing(srank)
         srank = min(Neqs, Nfree)
         counts = "$Nfree vars for $Neqs equations"
-        undetermined_str = ""
     else
-        srank = analysis.rank
         counts = "$Nfree vars for $Neqs equations, structural rank $srank"
-        N, variables = maybe_plural(Nfree - srank, "free variable")
-        candidates = join(repr.(analysis.undetermined), ", ")
-        undetermined_str = " The equations leave at least $N $variables undetermined, the \
-                             structural rank is only an upper bound. They are among \
-                             $candidates, a list which can name more variables than are open."
     end
     if srank < Nfree && underconstrained === :error
-        throw(ComponentInitError("Initialization problem is underconstrained ($counts).\
-                                  $undetermined_str Fix it with more defaults or init \
-                                  constraints, or pass underconstrained=:warn to solve it anyway."))
+        throw(ComponentInitError("Initialization problem is underconstrained ($counts). \
+                                  Fix it with more defaults or init constraints, or pass \
+                                  underconstrained=:warn to solve it anyway."))
     elseif srank < Nfree && underconstrained === :warn
         printstyled(io, " - WARNING: Initialization problem is underconstrained ($counts). \
                          Created NonlinearLeastSquaresProblem for:\n"; color=:yellow)
         print_aligned_rows(io, freevar_rows)
-        if verbose && !isempty(undetermined_str)
-            println(io, " -", undetermined_str)
-        end
     elseif srank < Nfree # underconstrained === :ignore
         verbose && print_aligned_group(io, "Initialization problem is underconstrained ($counts). \
                                              Created NonlinearLeastSquaresProblem for:", freevar_rows)
@@ -530,9 +520,8 @@ Upper bound for the rank of the init problem in the free variables, found by one
 matching between equations and unknowns. The observables are unknowns as well, each with its
 observed equation as an extra row, so every equation reads its symbols as written.
 
-Returns the rank and the free variables among which something is left undetermined. Returns
-`nothing` without the `:structural_dependencies` metadata from the MTK extension, the symbols
-each equation of `f`, `g` and `obs` reads.
+Returns `nothing` without the `:structural_dependencies` metadata from the MTK extension, the
+symbols each equation of `f`, `g` and `obs` reads.
 """
 function structural_rank(cf, freesym, constraints)
     has_metadata(cf, :structural_dependencies) || return nothing
@@ -573,30 +562,8 @@ function structural_rank(cf, freesym, constraints)
         end
     end
 
-    rowmatch, colmatch = maximum_matching(rows, length(columns))
-    unmatched = findall(iszero, colmatch)
-
-    # `reached`: the columns an alternating path from an unmatched column leads to, the part of
-    # the problem with too few rows
-    colrows = [Int[] for _ in columns]
-    for (r, row) in enumerate(rows), c in row
-        push!(colrows[c], r)
-    end
-    reached = falses(length(columns))
-    reached[unmatched] .= true
-    queue = copy(unmatched)
-    while !isempty(queue)
-        c = popfirst!(queue)
-        for r in colrows[c]
-            next = rowmatch[r]
-            reached[next] && continue
-            reached[next] = true
-            push!(queue, next)
-        end
-    end
-    undetermined = [s for (s, isreached) in zip(columns, reached) if isreached && s ∈ settable]
-
-    (; rank=length(freesym) - length(unmatched), undetermined)
+    _, colmatch = maximum_matching(rows, length(columns))
+    length(freesym) - count(iszero, colmatch)
 end
 
 """
