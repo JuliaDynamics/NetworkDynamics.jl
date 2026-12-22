@@ -6,6 +6,8 @@ using ModelingToolkitBase
 using ModelingToolkitBase: t_nounits as t, D_nounits as Dt
 using Test
 
+@__MODULE__()==Main ? includet(joinpath(pkgdir(NetworkDynamics), "test", "ComponentLibrary.jl")) : (const Lib = Main.Lib)
+
 # The `:derived` half of the resolution graph, built from a component's symbolic equations at
 # compile time. Tested here: which equations become which rules, and that firing all of them
 # reproduces `obsf`. The executor itself is tested in `init_resolution_test.jl`, without MTK.
@@ -86,6 +88,36 @@ hasrule(rules, out, ins) = any(r -> only(r.outsym) == out && Set(r.sym) == Set(i
     # `:observed` stays exactly what `obsf` computes; the rules are a second view of the same
     # equations, never a rewrite of them
     @test length(NetworkDynamics.get_metadata(VM, :observed)) == length(obssym(VM))
+end
+
+@testset "symbols of the equations as written" begin
+    deps(c) = NetworkDynamics.get_metadata(c, :structural_dependencies)
+    # one list per row of f, the lhs of a differential equation is not read
+    @test sym(VM) == [:u_i, :u_r]
+    @test deps(VM).f == [[:u_i], [:i_r, :u_r]]
+    # the output equation keeps the observable nl instead of what it stands for
+    @test deps(VM).g == [[:P, :nl, :u_r]]
+    # one list per observed equation, its lhs included, the alias and time as well
+    @test length(deps(VM).obs) == length(obssym(VM))
+    @test all(((o, syms),) -> o ∈ syms, zip(obssym(VM), deps(VM).obs))
+    @test [:term_u_r, :u_r] ∈ deps(VM).obs
+    @test [:scaled, :θ] ∈ deps(VM).obs
+    @test [:t, :timed, :u_r] ∈ deps(VM).obs
+    @test [:konst] ∈ deps(VM).obs
+
+    # a single-sided edge has a row for the src output too, the equation its wrapper adds
+    line = Lib.line_mtk()
+    @test NetworkDynamics.outsym_flat(line) == [:₋P, :P]
+    @test deps(line).g == [[:₋P, :P], [:K, :P, :active, :Δθ]]
+    # src and dst of a symmetric edge are one column, the src row reads nothing and both
+    # slots with K free are one variable short
+    symmetric = EdgeModel(Lib.StaticPowerLine(name=:line_mtk), [:srcθ], [:dstθ], Symmetric([:P]))
+    @test NetworkDynamics.outsym_flat(symmetric) == [:P, :P]
+    @test deps(symmetric).g == [Symbol[], [:K, :P, :active, :Δθ]]
+    @test NetworkDynamics.structural_rank(symmetric, [:P, :P, :K], NetworkDynamics.InitConstraint[]) == 2
+    directed = EdgeModel(Lib.StaticPowerLine(name=:line_mtk), [:srcθ], [:dstθ], Directed([:P]))
+    @test NetworkDynamics.outsym_flat(directed) == [:P] # no src output, so no extra row
+    @test deps(directed).g == [[:K, :P, :active, :Δθ]]
 end
 
 @testset "firing everything reproduces obsf" begin

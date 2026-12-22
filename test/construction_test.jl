@@ -567,9 +567,38 @@ end
         @test out ≈ out2
         @test du2 ≈ vcat(du, zeros(length(out)))
     end
+
+    # a new g on reconstruction gets its feed forward type inferred, unless ff is given
+    v_noff = VertexModel(; f=(du, u, in, p, t) -> (du[1] = in[1] - u[1]),
+                         g=(o, u, p, t) -> (o[1] = u[1]), sym=[:u], outsym=[:o], insym=[:i])
+    g_ff = (o, u, in, p, t) -> (o[1] = u[1] + in[1])
+    @test fftype(v_noff) == NoFeedForward()
+    @test fftype(VertexModel(v_noff; g=g_ff)) == FeedForward()
+    @test fftype(VertexModel(v_noff; name=:renamed)) == NoFeedForward()
+    @test fftype(VertexModel(v_noff; g=(args...) -> nothing, ff=NoFeedForward())) == NoFeedForward()
 end
 
 @__MODULE__()==Main ? includet(joinpath(pkgdir(NetworkDynamics), "test", "ComponentLibrary.jl")) : (const Lib = Main.Lib)
+@testset "reconstruction drops the MTK metadata" begin
+    vm = Lib.dqbus_pq_injector() # from MTK, with feed forward
+    mtkkeys = NetworkDynamics.MTK_METADATA
+    has_all(c) = all(k -> NetworkDynamics.has_metadata(c, k), mtkkeys)
+    has_none(c) = !any(k -> NetworkDynamics.has_metadata(c, k), mtkkeys)
+    @test has_all(vm)
+    # the same functions under the same names keep it
+    @test has_all(VertexModel(vm; name=:renamed))
+    @test has_all(VertexModel(vm; f=vm.f, psym=psym(vm)))
+    @test has_all(VertexModel(vm; g=vm.g))
+    @test fftype(VertexModel(vm; g=vm.g)) == fftype(vm)
+    # a new function or a new name means other equations
+    @test has_none(VertexModel(vm; f=(args...) -> vm.f(args...)))
+    @test has_none(VertexModel(vm; g=(args...) -> vm.g(args...), ff=NetworkDynamics.fftype(vm)))
+    @test has_none(VertexModel(vm; obsf=(args...) -> vm.obsf(args...)))
+    @test has_none(VertexModel(vm; insym=[:in_a, :in_b]))
+    @test has_none(@test_logs (:warn,) match_mode=:any ff_to_constraint(vm))
+    @test has_all(vm) # the original is left alone
+end
+
 @testset "Basic Coreloop Performance and cache creation" begin
     nw, s0 = Lib.powergridlike_network()
     du = zeros(dim(nw))

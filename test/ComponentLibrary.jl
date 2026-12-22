@@ -342,6 +342,8 @@ function powergridlike_network(; kwargs...)
         :load₊Pinj + 1.0
         - :u_r^2 - :u_i^2 + :swing₊V^2
     end)
+    # nothing else fixes how the reactive power splits between swing and load
+    set_default!(v1, :load₊Qset, 0.0)
     v2 = dqbus_swing()
     v3 = dqbus_pq()
     v4 = dqbus_pq()

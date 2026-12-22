@@ -267,7 +267,8 @@ function generate_io_function_cached(sys, inputss, outputss; verbose=false, mtkc
     # the containers which end up in the component are not shared with the cache
     fresh = map(copy, (; gen.obsrules, gen.aliasmap, gen.observed, gen.equations,
                          gen.full_equations, gen.outputeqs, gen.full_outputeqs, gen.mass_matrix))
-    (; gen..., fresh...)
+    structural_dependencies = deepcopy(gen.structural_dependencies)
+    (; gen..., fresh..., structural_dependencies)
 end
 
 # The name of the first system with this structure, and its constructor if MTK recorded one.

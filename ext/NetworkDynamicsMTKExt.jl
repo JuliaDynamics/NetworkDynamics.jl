@@ -226,6 +226,18 @@ function _mtk_component(T, sys, ins, outs; gwrap=identity, verbose, name, ff_to_
     set_metadata!(c, :full_equations, gen.full_equations)
     set_metadata!(c, :outputeqs, gen.outputeqs)
     set_metadata!(c, :full_outputeqs, gen.full_outputeqs)
+    # a single-sided wrapper adds one equation per src output, in front of the dst rows
+    deps = gen.structural_dependencies
+    if gwrap === NetworkDynamics.AntiSymmetric
+        (; src, dst) = NetworkDynamics.outsym(c)
+        src_rows = [[s, d] for (s, d) in zip(src, dst)] # src = -dst
+        deps = (; deps..., g=vcat(src_rows, deps.g))
+    elseif gwrap === NetworkDynamics.Symmetric
+        # src and dst share their name, so src = dst reads no unknown
+        src_rows = [Symbol[] for _ in deps.g]
+        deps = (; deps..., g=vcat(src_rows, deps.g))
+    end
+    set_metadata!(c, :structural_dependencies, deps)
     set_obsrules!(c, gen.obsrules)
     set_metadata!(c, :odesystem, sys)
 
@@ -437,6 +449,11 @@ function generate_io_function(_sys, inputss::Tuple, outputss::Tuple;
         outputeqs=outeqs,
         full_equations = [eq.lhs ~ fixpoint_sub(eq.rhs, obs_subs) for eq in eqs],
         full_outputeqs = [eq.lhs ~ fixpoint_sub(eq.rhs, obs_subs) for eq in outeqs],
+        structural_dependencies = (;
+            f   = Vector{Symbol}[equation_symbols(eq) for eq in eqs],
+            g   = Vector{Symbol}[equation_symbols(eq) for eq in outeqs],
+            obs = Vector{Symbol}[equation_symbols(eq) for eq in obseqs_sorted],
+        ),
         observed=obseqs_sorted,
         obsrules = build_obsrules(obseqs_sorted, outeqs, eqs, aliasmap, iv),
         aliasmap,

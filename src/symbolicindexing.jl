@@ -211,10 +211,10 @@ function _get_appropriate_dict(cidx, cm; guess, apply_formulas, verbose, additio
     # fold the network-resolved `default_from` weak formulas (passed per component by the
     # constructor) into the component's own init formulas, so a `default_from` copy also
     # materializes on reconstruction — same combined set `initialize_component` uses.
-    metadata_initf = has_initformula(cm) ? get_initformulas(cm) : nothing
-    combined_initf = apply_formulas ? collect_formulas(metadata_initf, additional_initformula) : nothing
     if apply_formulas
-        verbose && !isnothing(combined_initf) && println("Applying InitFormulas for $(cidx) ($(cm.name))...")
+        metadata_initf = has_initformula(cm) ? get_initformulas(cm) : nothing
+        combined_initf = collect_as(InitFormula, metadata_initf, additional_initformula)
+        verbose && !isempty(combined_initf) && println("Applying InitFormulas for $(cidx) ($(cm.name))...")
         # called even without InitFormulas: the obsrules can carry a default on an observable
         # over to a state or parameter (e.g. θ = 0.5 with θ ~ -u_r gives u_r), and that has to
         # happen before `valid_keys` drops the observable
@@ -224,8 +224,8 @@ function _get_appropriate_dict(cidx, cm; guess, apply_formulas, verbose, additio
     if guess !== false
         guesses = canonicalize_valuedict(am, get_guesses_dict(cm); what=:guess, on_conflict=:keepfirst, verbose)
         if apply_formulas
-            guessf = has_guessformula(cm) ? get_guessformulas(cm) : nothing
-            verbose && !isnothing(guessf) && println("Applying GuessFormulas for $(cidx) ($(cm.name))...")
+            guessf = has_guessformula(cm) ? get_guessformulas(cm) : GuessFormula[]
+            verbose && !isempty(guessf) && println("Applying GuessFormulas for $(cidx) ($(cm.name))...")
             # unconditional for the same reason as the init pass above
             extend_guesses_by_formulas!(guesses, defaults, cm, guessf;
                                         am, targets=valid_keys, error_unresolvable=false, verbose)

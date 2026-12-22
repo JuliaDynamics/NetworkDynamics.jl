@@ -661,11 +661,26 @@ Base.@nospecializeinfer function _reconstruct_comp(::Type{T}, cf::ComponentModel
             dict[:allow_output_sym_clash] = true
         end
     end
+    # the feed forward type belongs to the old g, a new one gets it inferred again
+    if haskey(kwargs, :g) && kwargs[:g] !== cf.g && !haskey(kwargs, :ff)
+        delete!(dict, :ff)
+    end
     for (k, v) in kwargs
         dict[k] = v
     end
-    _construct_comp(T, dict)
+    c = _construct_comp(T, dict)
+
+    # the MTK metadata describes the old equations under the old names
+    newfunctions = c.f !== cf.f || c.g !== cf.g || c.obsf !== cf.obsf
+    newsymbols = c.sym != cf.sym || c.psym != cf.psym || c.obssym != cf.obssym || c.insym != cf.insym || c.outsym != cf.outsym
+    if newfunctions || newsymbols
+        foreach(k -> delete!(c.metadata, k), MTK_METADATA)
+    end
+    c
 end
+# what the MTK extension derives from the equations of a component
+const MTK_METADATA = (:odesystem, :observed, :equations, :full_equations, :outputeqs,
+                      :full_outputeqs, :obsrules, :structural_dependencies)
 
 """
     _fill_defaults(T, kwargs)
@@ -1223,9 +1238,7 @@ function ff_to_constraint(v::VertexModel)
 
     isnothing(v.obsf) || @warn "Observed function might be broke due to ff_to_constraint conversion."
     newsym = vcat(sym(v), outsym(v))
-    VertexModel(; f=newf, g=newg, sym=newsym, mass_matrix, name=v.name,
-        psym=v.psym, obsf=v.obsf, obssym=v.obssym, insym=v.insym,
-        aliasmap=v.aliasmap, metadata=v.metadata, symmetadata=v.symmetadata)
+    VertexModel(v; f=newf, g=newg, sym=newsym, mass_matrix)
 end
 
 function _newf(::PureFeedForward, f, g, dim)

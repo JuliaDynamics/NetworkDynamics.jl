@@ -18,9 +18,21 @@
   end up as "fixed" in the fixpoint (the method does not vary parameters).
 - `find_fixpoint` throws right away when the start contains `NaN` states and names them. The
   symbol lists in its errors are cut after 5 entries.
+- Fix: `alg_kwargs` of `initialize_component` now reach the default solver algorithm
+- **The component initialization checks the structural rank of the init problem.** A maximum
+  matching between equations and free variables gives the structural rank, an estimate which
+  lies between the true rank and the number of equations. If it is below the number of free
+  variables, the equations cannot determine all of them. The init then throws by default,
+  since the result of such an init cannot be trusted. The new keyword `underconstrained=:error`
+  of `initialize_component[!]` and `initialize_componentwise[!]` takes `:warn` or `:ignore` to
+  solve the problem anyway ([#463]).
+- `constrain_obs_defaults=true` pins values written to observables by init formulas as well.
+  Observable defaults which the other defaults already determine get no constraint, they are
+  checked before the solve and throw if they disagree ([#463]).
 
 [#460]: https://github.com/JuliaDynamics/NetworkDynamics.jl/pull/460
 [#461]: https://github.com/JuliaDynamics/NetworkDynamics.jl/pull/461
+[#463]: https://github.com/JuliaDynamics/NetworkDynamics.jl/pull/463
 
 ## v1.5.0 Changelog
 
