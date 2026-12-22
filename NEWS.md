@@ -25,14 +25,14 @@
   variables, the equations cannot determine all of them. The init then throws by default,
   since the result of such an init cannot be trusted. The new keyword `underconstrained=:error`
   of `initialize_component[!]` and `initialize_componentwise[!]` takes `:warn` or `:ignore` to
-  solve the problem anyway ([#463]).
+  solve the problem anyway ([#464]).
 - `constrain_obs_defaults=true` pins values written to observables by init formulas as well.
   Observable defaults which the other defaults already determine get no constraint, they are
-  checked before the solve and throw if they disagree ([#463]).
+  checked before the solve and throw if they disagree ([#464]).
 
 [#460]: https://github.com/JuliaDynamics/NetworkDynamics.jl/pull/460
 [#461]: https://github.com/JuliaDynamics/NetworkDynamics.jl/pull/461
-[#463]: https://github.com/JuliaDynamics/NetworkDynamics.jl/pull/463
+[#464]: https://github.com/JuliaDynamics/NetworkDynamics.jl/pull/464
 
 ## v1.5.0 Changelog
 
