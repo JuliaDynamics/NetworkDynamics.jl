@@ -1876,6 +1876,12 @@ end
     # within tol it is consistent
     s, _ = init_with_counts(vm, bad; tol=1e-2)
     @test s[:P2] ≈ 1.0
+    # roundoff in the other defaults is no contradiction, for large values and around zero
+    for (u, P1, i1) in ((2.0 + 1e-10, 300.0, 600.0), (100.0, 1e-10, 0.0))
+        s, counts = init_with_counts(vm, Dict(:u => u, :i => 3.0, :P1 => P1, :i1 => i1))
+        @test counts == counts_fixed
+        @test s[:P2] * u ≈ 3.0 - P1 * u
+    end
     # without the keyword it only warns after the solve
     buf = IOBuffer()
     s = initialize_component(vm; default_overrides=bad, verbose=false, io=buf)

@@ -928,7 +928,8 @@ function drop_determined_obs_defaults!(defaults, cf; t, tol, verbose, io)
     for s in obs_defaults
         val = get(computed, s, NaN)
         isfinite(val) || continue
-        if isapprox(val, defaults[s]; atol=tol, rtol=1e-12)
+        # loose on purpose, the defaults may come from a powerflow solved to a tolerance itself
+        if isapprox(val, defaults[s]; atol=max(tol, 1e-6), rtol=1e-6)
             push!(dropped, s)
             delete!(defaults, s)
         else
