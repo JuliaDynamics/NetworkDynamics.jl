@@ -1447,6 +1447,20 @@ end
     @test fused.sym == [:x, :y, :z]
     @test dim(fused) == 2
 
+    # a constraint which cannot be evaluated everywhere is fine, integer indexing is not,
+    # also not behind an expression with a restricted domain
+    c_sqrt = @initconstraint sqrt(:x^2 - 0.5)
+    fused = fuse_initconstraints(InitConstraint[c1, c_sqrt])
+    res = zeros(2)
+    fused(res, [1.0, 2.0])
+    @test res ≈ [3.0, sqrt(0.5)]
+    c_int = InitConstraint([:x], 1) do res, u
+        res[1] = sqrt(u[:x] - 0.5) + u[1]
+    end
+    c_throws = InitConstraint((res, u) -> error("not now"), [:y], 1)
+    @test_throws "Cannot combine multiple" fuse_initconstraints(InitConstraint[c1, c_int])
+    @test_throws "Cannot combine multiple" fuse_initconstraints(InitConstraint[c_throws, c_int])
+
     # no constraints give one without rows
     empty_c = fuse_initconstraints(InitConstraint[])
     @test dim(empty_c) == 0

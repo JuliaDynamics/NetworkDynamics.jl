@@ -588,6 +588,8 @@ end
     # the same functions under the same names keep it
     @test has_all(VertexModel(vm; name=:renamed))
     @test has_all(VertexModel(vm; f=vm.f, psym=psym(vm)))
+    @test has_all(VertexModel(vm; g=vm.g))
+    @test fftype(VertexModel(vm; g=vm.g)) == fftype(vm)
     # a new function or a new name means other equations
     @test has_none(VertexModel(vm; f=(args...) -> vm.f(args...)))
     @test has_none(VertexModel(vm; g=(args...) -> vm.g(args...), ff=NetworkDynamics.fftype(vm)))

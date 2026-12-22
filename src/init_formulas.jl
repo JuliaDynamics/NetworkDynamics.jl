@@ -63,19 +63,18 @@ function fuse_initconstraints(subconstraints::Vector{InitConstraint})
         nothing
     end
 
-    try
-        su = SymbolicView(zeros(length(all_syms)), all_syms, false)
-        res = zeros(total_dim)
-        combined_f(res, su)
-    catch e
-        if e isa IllegalIntIndexingError
+    # Integer indices would point to the wrong symbol in the combined list, so call every
+    # constraint once to find them. Errors for other reasons say nothing about the indexing.
+    for c in subconstraints
+        try
+            c.f(zeros(dim(c)), SymbolicView(fill(NaN, length(all_syms)), all_syms, false))
+        catch e
+            e isa IllegalIntIndexingError || continue
             throw(ArgumentError(
                 "Cannot combine multiple init constraints, because at least \
                  on of them uses `u[::Int]` indexing internally. Use `u[::Symbol]` \
                  within the `InitConstraint` to fix this error."
             ))
-        else
-            rethrow(e)
         end
     end
 

@@ -662,7 +662,7 @@ Base.@nospecializeinfer function _reconstruct_comp(::Type{T}, cf::ComponentModel
         end
     end
     # the feed forward type belongs to the old g, a new one gets it inferred again
-    if haskey(kwargs, :g) && !haskey(kwargs, :ff)
+    if haskey(kwargs, :g) && kwargs[:g] !== cf.g && !haskey(kwargs, :ff)
         delete!(dict, :ff)
     end
     for (k, v) in kwargs
