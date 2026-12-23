@@ -357,12 +357,17 @@ end
     @test written(s -> s.v(1, [:a, :b]) .= 91) == [(1, :a) => 91, (1, :b) => 91]
     @test written(s -> s.v(1, [:a, :b])[] = [91, 92]) == [(1, :a) => 91, (1, :b) => 92]
     @test written(s -> s.v(1, [:a, :b])[] .= [91, 92]) == [(1, :a) => 91, (1, :b) => 92]
-    # BUG: only a scalar can be broadcast onto a proxy
+    # a proxy is a vector in broadcasting
     @test written(s -> s.v[1].p .= 91) == [(1, :p) => 91, (1, :q) => 91]
-    @test_throws DimensionMismatch s.v(1, [:a, :b]) .= [91, 92]
-    @test_throws DimensionMismatch s.v[1].p .= [91, 92]
-    @test_throws MethodError s.v(1, :a) .= [91]
-    @test_throws MethodError s.v[1].p .+= 1
+    @test written(s -> s.v[1].p .= [91, 92]) == [(1, :p) => 91, (1, :q) => 92]
+    @test written(s -> s.v(1, [:b, :a]) .= [91, 92]) == [(1, :a) => 92, (1, :b) => 91]
+    @test written(s -> s.v(1, :a) .= [91]) == [(1, :a) => 91]
+    @test written(s -> s.v(:gen, :nope) .= 91) == []
+    @test written(s -> s.v[1].p .+= 1) == [(1, :p) => 102, (1, :q) => 103]
+    @test written(s -> s.v(1, :a) .+= 1) == [(1, :a) => 2]
+    @test s.v[1].p .+ 1 == [102, 103]
+    @test_throws DimensionMismatch s.v[1].p .= [91, 92, 93]
+    @test_throws DimensionMismatch s.v(1, :a) .= [91, 92]
 
     # a list of component indices
     fp = FilteringProxy(s)[[VIndex(3), VIndex(1)]]

@@ -1138,10 +1138,14 @@ end
 
 # methods below are used to allow for s.v[1].p .= 1.0 style broadcasting
 # which his not covered by "dotview" becaus it is a full proxy object
-Base.size(f::FilteringProxy) = length(generate_indices(f; just_count=true))
+Base.size(f::FilteringProxy) = (generate_indices(f; just_count=true),)
 Base.ndims(::Type{<:FilteringProxy}) = 1
+Base.broadcastable(f::FilteringProxy) = values(f)
 function Base.copyto!(f::FilteringProxy, bc::Broadcast.Broadcasted{<:Base.Broadcast.DefaultArrayStyle})
     allindices = resolve_to_index(f)
+    if allindices isa SymbolicIndex
+        allindices = [allindices] # the proxy is a vector, also with a single match
+    end
     v = view(f.data, allindices)
     Base.copyto!(v, bc)
     return f
