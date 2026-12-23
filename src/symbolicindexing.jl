@@ -898,6 +898,24 @@ s.v[:][r"δ"]              # value of all variables containing "δ" of all verti
 s.e[1=>2].s[StateIdx(1)]  # First state of edge from vertex 1 to 2
 ```
 
+## What an Index Returns
+Every index is a filter and may match any number of variables. Lists are resolved entry by entry, so
+the result has the order of the list.
+
+```julia
+s.v[:, :voltage]     # vector, only of those vertices which have a :voltage
+s.v[1, [:b, :a]]     # value of :b, then value of :a
+s.v[1, "voltage"]    # a single match is a plain value and not a vector
+s.v[1, :voltage]     # component number + single variable: throws if it does not exist
+```
+
+The same indices are used for writing states and parameters:
+```julia
+s.v[1, [:b, :a]] = [1, 2] # one value per match
+s.v[:, :voltage] .= 1     # same value for all matches
+s.v[1].p .= 0             # all parameters of vertex 1
+```
+
 ## Variable Type Filtering
 
 Use type switches to select specific variable categories:
