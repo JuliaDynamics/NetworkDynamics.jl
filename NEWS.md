@@ -29,10 +29,24 @@
 - `constrain_obs_defaults=true` pins values written to observables by init formulas as well.
   Observable defaults which the other defaults already determine get no constraint, they are
   checked before the solve and throw if they disagree ([#464]).
+- **Clearer rules for indexing with `s.v[...]` and `s.e[...]`.** Reading and writing now follow the
+  same rules ([#467]):
+  - Everything is a filter and may match any number of symbols, also none. This includes component
+    names and `src=>dst` pairs.
+  - Lists are resolved one entry after the other, so the result has the order of the list. Before,
+    `s.v[1, [:b, :a]] = [1, 2]` wrote the values to the wrong symbols.
+  - Within a component every symbol is returned once, even if several filters match it. A repeated
+    component is repeated in the result, `s.v[[1, 1, 2], :x]` returns three values.
+  - A single match is returned as a plain value and not as a vector, as before. Writing accepts both,
+    `s.v[1, [:x]] = 1` and `s.v[1, [:x]] = [1]`.
+  - A proxy is a vector in broadcasting, `s.v[1].p .= [1, 2]` and `s.v[1].p .+= 1` work now.
+  - The only exception is an index which is unique by design, a component number with a single
+    variable like `s.v[1, :x]` or `s.v[1, 2]`. It throws if there is no such variable.
 
 [#460]: https://github.com/JuliaDynamics/NetworkDynamics.jl/pull/460
 [#461]: https://github.com/JuliaDynamics/NetworkDynamics.jl/pull/461
 [#464]: https://github.com/JuliaDynamics/NetworkDynamics.jl/pull/464
+[#467]: https://github.com/JuliaDynamics/NetworkDynamics.jl/pull/467
 
 ## v1.5.0 Changelog
 
