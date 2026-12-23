@@ -1592,6 +1592,125 @@ end
     @test state[:z] ≈ 1.0
 end
 
+@testset "warn about variables left open at the solution" begin
+    function component(f!, sym, guess)
+        vm = VertexModel(; f=f!, g=1:1, sym, insym=[:esum => 0.0])
+        foreach((s, g) -> set_guess!(vm, s, g), sym, guess)
+        vm
+    end
+    function output(vm; kwargs...)
+        buf = IOBuffer()
+        initialize_component(vm; io=buf, verbose=false, kwargs...)
+        String(take!(buf))
+    end
+    limited!(dv, v, esum, p, t) = (dv[1] = v[1] - 1; dv[2] = 1 - clamp(v[2], -1, 1) * v[1]; nothing)
+    # the step of the check leaves the domain
+    domain!(dv, v, esum, p, t) = (abs(v[2]) > 1e-3 && error("outside"); dv[1] = v[1] - 1; dv[2] = v[2]^2; nothing)
+
+    limited = component(limited!, [:x, :z], [0.5, 5.0])
+    @test contains(output(limited), r"1 degree of freedom.*\n   - :z += 5 +\(guess 5\)\n$")
+    @test isempty(output(limited; warn=false))
+    @test isempty(output(limited; underconstrained=:ignore))
+    @test isempty(output(component(domain!, [:x, :y], [0.5, 0.0])))
+    # The Jacobian is singular but both flows are fixed. The second one only converges to about 1e-7,
+    # which must not hide that the first one is fixed.
+    flows!(dv, v, esum, p, t) = (dv[1] = v[1] * abs(v[1]); dv[2] = v[2] * abs(v[2]); nothing)
+    @test isempty(output(component(flows!, [:q1, :q2], [0.0, 0.5])))
+
+    # every parameter is listed, the state x only follows and z stands for its own direction
+    function setpoints!(dv, v, esum, (V, Pm), t)
+        dv[1] = v[1] - V
+        dv[2] = v[1] - Pm
+        dv[3] = 0 * v[2]
+        nothing
+    end
+    vm = VertexModel(; f=setpoints!, g=1:1, sym=[:x, :z, :y], psym=[:V, :Pm], insym=[:esum => 0.0])
+    foreach(s -> set_guess!(vm, s, 1.0), [:x, :z, :V, :Pm])
+    set_default!(vm, :y, 0.0)
+    out = output(vm; underconstrained=:warn)
+    out = out[findfirst("The equations leave", out)[1]:end]
+    @test contains(out, "leave 2 degrees of freedom open")
+    @test all(s -> contains(out, Regex("- :$s +=")), [:V, :Pm, :z])
+    @test !contains(out, ":x")
+    @test endswith(out, "- and 1 other variable\n")
+
+    # a free input is listed like a parameter
+    follower!(dv, v, esum, p, t) = (dv[1] = v[1] - esum[1]; nothing)
+    vm = VertexModel(; f=follower!, g=1:1, sym=[:x], insym=[:esum])
+    foreach(s -> set_guess!(vm, s, 1.0), [:x, :esum])
+    out = output(vm; underconstrained=:warn)
+    @test contains(out, r"- :esum = 1 \(guess 1\)\n   - and 1 other variable\n$")
+
+    # a model which does not support dual numbers is not checked
+    lookup(x::Float64) = x^2
+    table!(dv, v, esum, p, t) = (dv[1] = lookup(v[1]) - 2; nothing)
+    finitediff = (; autodiff=NetworkDynamics.AutoFiniteDiff())
+    @test isempty(output(component(table!, [:x], [1.0]); alg_kwargs=finitediff))
+    @test contains(output(component(table!, [:x], [1.0]); alg_kwargs=finitediff, verbose=true),
+                   "Skipped the uniqueness check of the solution: failed with MethodError")
+
+    # the solution of the scaled retry refers to the original problem
+    prob, _ = NetworkDynamics.initialization_problem(limited, get_defaults_dict(limited),
+        get_guesses_dict(limited), get_bounds_dict(limited); verbose=false)
+    sol = NetworkDynamics._solve_scaled(prob, NetworkDynamics.default_compinit_alg())
+    open_vars = only(NetworkDynamics.check_uniqueness(sol))
+    @test SII.variable_symbols(sol)[open_vars] == [:z]
+end
+
+@testset "numerics of check_uniqueness" begin
+    function open_directions(f!, u, neqs)
+        prob = (; f=(; f=(res, x, p) -> (f!(res, x); nothing)), p=nothing)
+        NetworkDynamics.check_uniqueness((; prob, u, resid=zeros(neqs)))
+    end
+    # a large value next to the open pair
+    large!(res, x) = (res[1] = x[1] - 1e9; res[2] = x[2] + x[3] - 3; res[3] = 2 * res[2])
+    @test Set(only(open_directions(large!, [1e9, 1.5, 1.5], 3))) == Set([2, 3])
+    # flat on one side only
+    onesided!(res, x) = (res[1] = max(x[1], 0))
+    @test open_directions(onesided!, [-1e-5], 1) == [[1]]
+    # curved on a scale much smaller than 1
+    smallcircle!(res, x) = (res[1] = x[1]^2 + x[2]^2 - 1e-4; res[2] = 2 * res[1])
+    @test length(open_directions(smallcircle!, [0.01, 0.0], 2)) == 1
+    # z is only free at the exact solution x = 0
+    inexact!(res, x) = (res[1] = x[1]; res[2] = x[1] * x[2])
+    @test open_directions(inexact!, [1e-7, 5.0], 2) == [[2]]
+
+    # skipped with a reason
+    notfinite!(res, x) = (res[1] = sqrt(x[1]))
+    @test open_directions(notfinite!, [0.0], 1) == "the Jacobian is not finite"
+    @test open_directions((res, x) -> res .= x, zeros(1001), 1001) == "more than 1000 variables or equations"
+
+    # fixed, but with a small coefficient or a higher order
+    weak!(res, x) = (res[1] = x[1] - 1; res[2] = 1e-11 * (x[2] - 2))
+    @test isempty(open_directions(weak!, [1.0, 2.0], 2))
+    cubic!(res, x) = (res[1] = x[1]^3)
+    @test isempty(open_directions(cubic!, [0.0], 1))
+end
+
+@testset "check_uniqueness reuses the dual numbers of the solver" begin
+    # If this fails, NonlinearSolve changed its tag or chunk size. Everything still works then, but
+    # `check_uniqueness` compiles every component function again and has to be adapted.
+    using NetworkDynamics: ForwardDiff, SOLVER_JAC_TAG, InitJacobianTag, InitFuncWrapper
+    seen = Set{Type}()
+    function f!(res, x, p)
+        push!(seen, eltype(x))
+        res[1] = x[1]^2 - 2
+        res[2] = x[1] * x[2] - 1
+        nothing
+    end
+    nlf = NonlinearFunction(InitFuncWrapper(f!); resid_prototype=zeros(2))
+    prob = NonlinearLeastSquaresProblem(nlf, [1.0, 1.0])
+    soldual = ForwardDiff.Dual{ForwardDiff.Tag{SOLVER_JAC_TAG,Float64},Float64,1}
+
+    @test SOLVER_JAC_TAG != InitJacobianTag
+    sol = solve(prob, NetworkDynamics.default_compinit_alg())
+    @test seen == Set([Float64, soldual])
+
+    empty!(seen)
+    @test isempty(NetworkDynamics.check_uniqueness(sol))
+    @test seen == Set([soldual])
+end
+
 @testset "jacobian-row-scaled residual fallback" begin
     using ForwardDiff
     using LinearAlgebra: norm

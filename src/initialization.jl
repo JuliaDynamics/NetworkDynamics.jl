@@ -652,7 +652,8 @@ The function solves a nonlinear problem to find values for all free variables/pa
 - `constrain_obs_defaults`: Set to `true` to turn the values on observables, from defaults or init
   formulas, into init constraints. By default they are only checked after the solve.
 - `underconstrained=:error`: What happens if the equations cannot determine all free variables,
-  judged by their structure: `:error`, `:warn` or `:ignore`.
+  judged by their structure: `:error`, `:warn` or `:ignore`. The solution is also checked
+  numerically for variables which are still open, this only ever warns. `:ignore` silences both.
 - `verbose`: Whether to print information during initialization
 - `warn`: Whether to print warnings during initialization (default: `true`)
 - `apply_bound_transformation`: Whether to apply bound-conserving transformations
@@ -873,6 +874,39 @@ function initialize_component(cf;
                                     after Jacobian row scaling ($(scaled))\n")
     end
 
+    if warn && underconstrained !== :ignore && !isempty(prob.u0)
+        directions = try
+            check_uniqueness(sol)
+        catch e # e.g. if f is not dual number compatible
+            "failed with $(nameof(typeof(e)))"
+        end
+        if directions isa String
+            verbose && printstyled(io, " - Skipped the uniqueness check of the solution: $directions\n")
+        elseif !isempty(directions)
+            guessed = collect(_dededuplicated_free_symbols(SII.variable_symbols(sol), boundT!(copy(prob.u0))))
+            affected = unique(guessed[reduce(vcat, directions)])
+            # Parameters and inputs are what one would fix. Directions without any are represented
+            # by the variable which moves the most.
+            roots = vcat(psym(cf), insym_flat(cf))
+            shown = mapreduce(vcat, directions) do idxs
+                fixable = filter(((s, _),) -> s ∈ roots, guessed[idxs])
+                isempty(fixable) ? guessed[idxs[1:1]] : fixable
+            end
+            unique!(shown)
+            rows = map(shown) do (s, guess)
+                ":$s &= $(str_significant(init_state[s]; sigdigits=5)) &(guess $(str_significant(guess; sigdigits=5)))"
+            end
+            N, degrees_str = maybe_plural(length(directions), "degree")
+            printstyled(io, " - WARNING: ", color=:yellow)
+            printstyled(io, "The equations leave $N $degrees_str of freedom open at the solution. \
+                             The values of these variables depend on the guess:\n")
+            print_aligned_rows(io, rows)
+            if length(affected) > length(shown)
+                N, others_str = maybe_plural(length(affected) - length(shown), "other variable")
+                println(io, "   - and $N $others_str")
+            end
+        end
+    end
 
     # Check for broken bounds using the complete state
     broken_bnds = broken_bounds(cf, init_state, bounds)
@@ -1916,6 +1950,102 @@ function _solve_scaled(prob::NonlinearLeastSquaresProblem, alg, args...; kwargs.
     fz(resid, sol.u, prob.p)
 
     return SciMLBase.build_solution(prob, alg, sol.u, resid; retcode=sol.retcode, stats=sol.stats)
+end
+
+# Tag of the dual numbers NonlinearSolve calls the problem function with. It is internal there,
+# without it we fall back to a tag of our own.
+struct InitJacobianTag end
+const SOLVER_JAC_TAG = if isdefined(NonlinearSolve, :NonlinearSolveBase) &&
+                          isdefined(NonlinearSolve.NonlinearSolveBase, :NonlinearSolveTag)
+    NonlinearSolve.NonlinearSolveBase.NonlinearSolveTag
+else
+    InitJacobianTag
+end
+
+"""
+    check_uniqueness(sol)
+
+Find the variables of a nonlinear solution which can move away from it without violating the
+equations. Returns one vector of indices per independent direction, more than one index means
+that these variables have to move together, sorted by how far they move. If the check is not
+possible it returns a string with the reason instead.
+
+A singular Jacobian is only the first hint, since `x^2 = 0` has one as well but fixes `x`. So we
+take a finite step along each null direction and try to get back onto the equations from there.
+The rank cutoff is loose, because wrong candidates do not survive that step.
+"""
+function check_uniqueness(sol; rtol=1e-6, stepsizes=(1e-2, 1e-4), steptol=1e-10, maxcorrections=10)
+    f = SciMLBase.unwrapped_f(sol.prob.f.f)
+    p = sol.prob.p
+    u = sol.u
+    resid = zero(sol.resid)
+    undetermined = Vector{Int}[]
+    max(length(resid), length(u)) > 1000 && return "more than 1000 variables or equations"
+
+    # Use the same dual numbers as the solver (its tag and chunk size 1), so the function of the
+    # component is not compiled a second time.
+    J = let
+        f!(res, x) = f(res, x, p)
+        tag = ForwardDiff.Tag(SOLVER_JAC_TAG(), eltype(u))
+        config = ForwardDiff.JacobianConfig(f!, resid, u, ForwardDiff.Chunk{1}(), tag)
+        ForwardDiff.jacobian(f!, resid, u, config, Val(false)) # the tag does not belong to f!
+    end
+    all(isfinite, J) || return "the Jacobian is not finite"
+
+    # Measure the variables relative to their size and normalize the equations afterwards. An
+    # equation which is zero up to roundoff has to stay zero.
+    colscales = max.(abs.(u), 1.0)
+    J .*= colscales'
+    rowscales = map(eachrow(J)) do row
+        rownorm = LinearAlgebra.norm(row)
+        rownorm > 1e-12 ? rownorm : 1.0
+    end
+    F = LinearAlgebra.svd(J ./ rowscales; full=true)
+    rank = count(>(rtol * first(F.S)), F.S)
+    rank == length(u) && return undetermined
+
+    # The null vectors of the SVD are arbitrary mixtures. Give every direction a variable of
+    # its own, which does not appear in the other directions.
+    N = F.V[:, rank+1:end]
+    own = LinearAlgebra.qr(N', ColumnNorm()).p[1:size(N, 2)]
+    directions = N / N[own, :]
+
+    # `x` is the scaled distance to the solution
+    function scaled_residual(x)
+        f(resid, u .+ colscales .* x, p)
+        resid ./ rowscales
+    end
+    initial_residual = abs.(scaled_residual(zero(u)))
+
+    # Newton steps with the Jacobian of the solution. They are orthogonal to the null directions,
+    # so they cannot simply undo the step. Every equation is compared on its own, otherwise a badly
+    # converged one hides that another one is violated.
+    function reaches_other_solution(v, δ)
+        x = δ .* v
+        for _ in 1:maxcorrections
+            res = scaled_residual(x)
+            all(abs.(res) .<= initial_residual .+ steptol * abs(δ)) && return true
+            x = x - F.V[:, 1:rank] * ((F.U[:, 1:rank]' * res) ./ F.S[1:rank])
+        end
+        false
+    end
+
+    for direction in eachcol(directions)
+        v = direction ./ maximum(abs, direction)
+        # a limiter may be flat on one side only, and a deadband only over a short distance
+        is_open = any(Iterators.flatten((stepsizes, .-stepsizes))) do δ
+            try
+                reaches_other_solution(v, δ)
+            catch # the step may leave the domain of the model
+                false
+            end
+        end
+        if is_open
+            idxs = findall(x -> abs(x) > 1e-6, v)
+            push!(undetermined, sort!(idxs; by=i -> abs(v[i]), rev=true))
+        end
+    end
+    undetermined
 end
 
 function default_compinit_alg(; alg_kwargs...)

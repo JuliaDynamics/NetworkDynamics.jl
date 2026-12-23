@@ -110,7 +110,7 @@ include("init_resolution.jl")
 include("spinners.jl")
 
 using OrderedCollections: OrderedDict
-using NonlinearSolve: NonlinearFunction, NonlinearLeastSquaresProblem,
+using NonlinearSolve: NonlinearSolve, NonlinearFunction, NonlinearLeastSquaresProblem,
                       FastShortcutNLLSPolyalg, FastShortcutNonlinearPolyalg
 # NonlinearSolve only enables sparse-AD coloring when SparseMatrixColorings is loaded
 using SparseMatrixColorings: SparseMatrixColorings

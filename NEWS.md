@@ -28,6 +28,8 @@
   solve the problem anyway ([#464]).
 - The default solver of the component initialization uses a pivoted QR factorization, which makes it
   more robust when the Jacobian is singular at the guess ([#466]).
+- The component initialization warns about free variables which the equations leave open at the
+  solution, for example behind an active limiter. `underconstrained=:ignore` silences it ([#466]).
 - `constrain_obs_defaults=true` pins values written to observables by init formulas as well.
   Observable defaults which the other defaults already determine get no constraint, they are
   checked before the solve and throw if they disagree ([#464]).
