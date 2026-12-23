@@ -220,12 +220,18 @@ end
     @test_throws DimensionMismatch s.v[1, :a] = [1, 2]
     @test_throws DimensionMismatch s.v[1, :a] .= [1, 2]
     @test_throws DimensionMismatch s.v[:, :nope] .= [1, 2]
-    # BUG: N to N fails for N=1, the single match counts as a scalar
-    @test_throws MethodError s.v[1, [:a]] = [91]
-    @test_throws MethodError s.v[[1], :a] = [91]
-    @test_throws MethodError s.v[:, :q] = [91]
-    @test_throws MethodError s.v[1, [:a]] = (91,)
+    # a filter with a single match takes the plain value and a collection
+    @test written(s -> s.v[1, [:a]] = 91) == [(1, :a) => 91]
+    @test written(s -> s.v[1, [:a]] = [91]) == [(1, :a) => 91]
+    @test written(s -> s.v[1, [:a]] = (91,)) == [(1, :a) => 91]
+    @test written(s -> s.v[[1], :a] = [91]) == [(1, :a) => 91]
+    @test written(s -> s.v[:, :q] = [91]) == [(1, :q) => 91]
+    @test written(s -> s.p.v[:, :q] = [91]) == [(1, :q) => 91]
     @test written(s -> s.v[1, [:a]] .= [91]) == [(1, :a) => 91]
+    @test_throws DimensionMismatch s.v[1, [:a]] = [91, 92]
+    @test_throws DimensionMismatch s.v[1, [:a]] = Float64[]
+    # an exact index is always a plain value
+    @test_throws MethodError s.v[1, :a] = [91]
 end
 
 @testset "a name shared by several components" begin

@@ -37,7 +37,8 @@
     `s.v[1, [:b, :a]] = [1, 2]` wrote the values to the wrong symbols.
   - Within a component every symbol is returned once, even if several filters match it. A repeated
     component is repeated in the result, `s.v[[1, 1, 2], :x]` returns three values.
-  - A single match is returned as a plain value and not as a vector, as before.
+  - A single match is returned as a plain value and not as a vector, as before. Writing accepts both,
+    `s.v[1, [:x]] = 1` and `s.v[1, [:x]] = [1]`.
   - The only exception is an index which is unique by design, a component number with a single
     variable like `s.v[1, :x]` or `s.v[1, 2]`. It throws if there is no such variable.
 

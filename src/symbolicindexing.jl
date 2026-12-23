@@ -1121,6 +1121,10 @@ function Base.setindex!(f::FilteringProxy, val, idx...)
     refined_f = refine_filter(f, idx...)
     allindices = resolve_to_index(refined_f)
     allindices isa AbstractVector && isempty(allindices) && throw_no_match(refined_f)
+    if allindices isa SymbolicIndex && !is_exact(refined_f) && val isa Union{AbstractArray, Tuple}
+        # a filter with a single match also takes a collection with a single value
+        allindices = [allindices]
+    end
     f.data[allindices] = val
 end
 
