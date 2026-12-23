@@ -30,7 +30,7 @@
   Observable defaults which the other defaults already determine get no constraint, they are
   checked before the solve and throw if they disagree ([#464]).
 - **Clearer rules for indexing with `s.v[...]` and `s.e[...]`.** Reading and writing now follow the
-  same rules:
+  same rules ([#467]):
   - Everything is a filter and may match any number of symbols, also none. This includes component
     names and `src=>dst` pairs.
   - Lists are resolved one entry after the other, so the result has the order of the list. Before,
@@ -46,6 +46,7 @@
 [#460]: https://github.com/JuliaDynamics/NetworkDynamics.jl/pull/460
 [#461]: https://github.com/JuliaDynamics/NetworkDynamics.jl/pull/461
 [#464]: https://github.com/JuliaDynamics/NetworkDynamics.jl/pull/464
+[#467]: https://github.com/JuliaDynamics/NetworkDynamics.jl/pull/467
 
 ## v1.5.0 Changelog
 
