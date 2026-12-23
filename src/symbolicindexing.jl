@@ -635,7 +635,8 @@ function _collect_symbols!(nw, indices, types, cidx, varfilter, switches)
         end
     end
     if switches.out
-        for s in outsym_flat(comp)
+        # symmetric edges have the same output name on both ends
+        for s in unique(outsym_flat(comp))
             switches.s && s ∈ sym(comp) && continue
             if match_varfilter(comp, varfilter, s)
                 !isnothing(indices) && push!(indices, idxtype(cidx)(cidx.compidx, s))
@@ -960,19 +961,27 @@ function generate_indices(f::FilteringProxy; kwargs...)
         obs=f.observables,
         kwargs...)
 end
+# A numbered component with a single variable name or number has to exist. Everything else is a
+# filter, which may match nothing. A single match is returned as a plain index.
 function resolve_to_index(f::FilteringProxy)
     idxs = generate_indices(f)
-    if length(idxs) == 1
+    if is_exact(f)
+        isempty(idxs) && throw_no_match(f)
+        only(idxs)
+    elseif length(idxs) == 1
         only(idxs)
     else
         idxs
     end
 end
 resolve_to_value(f::FilteringProxy) = f.data[resolve_to_index(f)]
-# shortcut route if the "filter" is just a concrete index
-function resolve_to_value(f::FilteringProxy{<:Any, <:SymbolicIndex{<:CONCRETE_COMPIDX, Nothing}, <:CONCRETE_SUBIDX})
-    idx = idxtype(f.compfilter)(f.compfilter.compidx, f.varfilter)
-    f.data[idx]
+
+function is_exact(f::FilteringProxy)
+    f.compfilter isa SymbolicIndex{Int} && f.varfilter isa Union{Int, CONCRETE_SUBIDX}
+end
+function throw_no_match(f::FilteringProxy)
+    vars = isnothing(f.varfilter) ? "variables" : _explain_varfilter(f.varfilter)
+    throw(ArgumentError("No such index! No $vars within $(_explain_compfilter(f.compfilter))."))
 end
 
 function is_fully_refined(f::FilteringProxy)
@@ -1098,17 +1107,7 @@ end
 function Base.setindex!(f::FilteringProxy, val, idx...)
     refined_f = refine_filter(f, idx...)
     allindices = resolve_to_index(refined_f)
-    if allindices isa AbstractVector && isempty(allindices)
-        msg = "No such index! No "
-
-        if !isnothing(refined_f.varfilter)
-            msg *= _explain_varfilter(refined_f.varfilter)
-        else
-            msg *= "variables"
-        end
-        msg *= " within " * _explain_compfilter(refined_f.compfilter) * "."
-        throw(ArgumentError(msg))
-    end
+    allindices isa AbstractVector && isempty(allindices) && throw_no_match(refined_f)
     f.data[allindices] = val
 end
 

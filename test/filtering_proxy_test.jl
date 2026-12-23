@@ -120,7 +120,7 @@ end
     @test s.v[1, :] == [1, 2]
     @test s.p.v[1, :] == [101, 102]
     @test_throws "varfilter as Int" s.v[1].obs[:]
-    @test isempty(s.e[1, 1])
+    @test_throws "No such index" s.e[1, 1] # no states
 end
 
 @testset "shape of the result: depends on the number of matches" begin
@@ -141,15 +141,16 @@ end
 end
 
 @testset "reading something which does not exist" begin
-    # one component, one name: throws
-    @test_throws "Invalid symbol" s.v[1, :nope]
-    @test_throws "Invalid symbol" s.v[1][:nope]
-    @test_throws "Invalid symbol" s.v[1, StateIdx(9)]
-    @test_throws BoundsError s.v[99, :a]
-    @test_throws "might not be unique" s.v[:nope, :a]
-    # ... but not for a plain integer
-    @test isempty(s.v[1, 9])
-    @test isempty(s.v[99, 1])
+    # a numbered component and a single variable have to exist
+    @test_throws "No such index" s.v[1, :nope]
+    @test_throws "No such index" s.v[1][:nope]
+    @test_throws "No such index" s.v[1, StateIdx(9)]
+    @test_throws "No such index" s.v[1, 9]
+    @test_throws "No such index" s.v[99, :a]
+    @test_throws "No such index" s.v[99, 1]
+    # names are filters
+    @test isempty(s.v[:gen, :nope])
+    @test isempty(s.v[:nope, :a])
     @test isempty(s.v[:nope, 1])
     # lists, patterns and colon: dropped
     @test isempty(s.v[1, [:nope]])
@@ -172,15 +173,18 @@ end
     @test_throws "No such index" s.v[1, [:nope]] = [1]
     @test_throws "No such index" s.v[:, :nope] = 1
     @test_throws "No such index" s.v[:, :nope] = Float64[]
-    # .= does not
-    @test written(s -> s.v[1, :nope] .= 91) == []
-    @test written(s -> s.v[1, 9] .= 91) == []
-    @test written(s -> s.v[99, :a] .= 91) == []
+    # .= only for a numbered component and a single variable
+    @test_throws "No such index" s.v[1, :nope] .= 1
+    @test_throws "No such index" s.v[1, :nope] .+= 1
+    @test_throws "No such index" s.v[1][:nope] .= 1
+    @test_throws "No such index" s.v(1, :nope) .= 1
+    @test_throws "No such index" s.v[1, 9] .= 1
+    @test_throws "No such index" s.v[99, :a] .= 1
+    # filters may match nothing
+    @test written(s -> s.v[:gen, :nope] .= 91) == []
     @test written(s -> s.v[:nope, :a] .= 91) == []
     @test written(s -> s.v[1, [:nope]] .= 91) == []
     @test written(s -> s.v[:, :nope] .= 91) == []
-    # ... unless the old value is read
-    @test_throws "Invalid symbol" s.v[1, :nope] .+= 1
     @test written(s -> s.v[:, :nope] .+= 1) == []
     # partial match: the missing one is dropped
     @test written(s -> s.v[:, :b] .= 91) == [(1, :b) => 91, (2, :b) => 91]
@@ -214,8 +218,8 @@ end
 end
 
 @testset "a name shared by several components" begin
-    # reading one name throws, everything else matches all of them
-    @test_throws "might not be unique" s.v[:load, :a]
+    # a name is a filter, it matches all of them
+    @test s.v[:load, :a] == [4, 5]
     @test s.v[:load, [:a]] == [4, 5]
     @test s.v[:load, "a"] == [4, 5]
     @test s.v[:load, 1] == [3, 5]
@@ -223,22 +227,23 @@ end
     @test written(s -> s.v[:load, :a] = [91, 92]) == [(2, :a) => 91, (3, :a) => 92]
     @test_throws DimensionMismatch s.v[:load, :a] = 91
     # also if only one of them has the variable
-    @test_throws "might not be unique" s.v[:load, :b]
+    @test s.v[:load, :b] == 3
     @test written(s -> s.v[:load, :b] = 91) == [(2, :b) => 91]
-    @test_throws "might not be unique" s.e[:line, :K]
-    @test_throws "Could not resolve edge source" s.e[:load=>:load, :K]
+    @test s.e[:line, :K] == [106, 107]
+    @test s.e[:load=>:load, :K] == 107
     @test s.e[:load=>:load, [:K]] == 107
 end
 
 @testset "edges as pairs" begin
     @test s.e[1=>2, :K] == 106
     @test s.e[1=>2, [:K]] == 106
-    @test_throws "Maybe you meant the reverse edge" s.e[2=>1, :K]
+    # pairs are filters, too
+    @test isempty(s.e[2=>1, :K])
     @test isempty(s.e[2=>1, [:K]])
     @test_throws "No such index" s.e[2=>1, :K] = 1
     @test written(s -> s.e[2=>1, :K] .= 91) == []
-    # patterns inside the pair: reading one name throws, the rest works
-    @test_throws "Could not resolve edge source" s.e[r"gen"=>r"load", :K]
+    # patterns inside the pair
+    @test s.e[r"gen"=>r"load", :K] == 106
     @test s.e[r"gen"=>r"load", [:K]] == 106
     @test written(s -> s.e[r"gen"=>r"load", :K] = 91) == [(1, :K) => 91]
 end
@@ -250,10 +255,22 @@ end
         g=AntiSymmetric((o, vs, vd, p, t) -> (o[1] = p[1] * (vs[1] - vd[1]); nothing)))
     parallel_nw = Network([vertex(1), vertex(2)], [edge(:e1), edge(:e2)])
     parallel = NWState(parallel_nw, [1.0, 2.0], [11.0, 12.0])
-    @test_throws "Ambiguous Index" parallel.e[1=>2, :K]
+    @test parallel.e[1=>2, :K] == [11, 12]
     @test parallel.e[1=>2, [:K]] == [11, 12]
     parallel.e[1=>2, :K] .= 91
     @test parallel.e[:, :K] == [91, 91]
+end
+
+@testset "same output name on both ends of an edge" begin
+    vertex(i) = VertexModel(; f=(dv, v, esum, p, t) -> (dv .= 0; nothing), g=StateMask(1:1),
+        vidx=i, sym=[:a])
+    edge = EdgeModel(; src=1, dst=2, outsym=[:P], psym=[:K],
+        g=Symmetric((o, vs, vd, p, t) -> (o[1] = p[1] * (vs[1] - vd[1]); nothing)))
+    sym_nw = Network([vertex(1), vertex(2)], [edge])
+    sym_s = NWState(sym_nw, [1.0, 2.0], [3.0])
+    @test eidxs(sym_nw, 1, :P) == [EIndex(1, :P)]
+    @test sym_s.e[1, :P] == sym_s[EIndex(1, :P)] == -3
+    @test sym_s.e[1, [:P]] == -3
 end
 
 @testset "type switches" begin
@@ -263,30 +280,31 @@ end
     @test s.v.out[:, :a] == [1, 5] # the output of vertex 2 is :b
     @test s.v.obs[1, :o] == 10
     @test s.v.in[1, :i] == s.v[1, :i]
-    @test s.v.s[1, ParamIdx(1)] == 101
+    @test_throws "No such index" s.v.s[1, ParamIdx(1)]
     # a VIndex with subindex ignores the switch when reading
     @test s.v.p[VIndex(1, :a)] == 1
     @test_throws "No such index" s.v.p[VIndex(1, :a)] = 1
-    # reading one name of one component ignores the switch, everything else respects it
-    @test s.v[1].s[:p] == 101
+    # the switch counts for explicit names, too
+    @test_throws "No such index" s.v[1].s[:p]
     @test isempty(s.v[1].s[[:p]])
     @test isempty(s.v[1].s["p"])
     @test_throws "No such index" s.v[1].s[:p] = 1
-    @test written(s -> s.v[1].s[:p] .= 91) == []
-    # NWParameter throws, because it has no states
-    @test_throws "Invalid symbol" s.p.v[1, :a]
+    @test_throws "No such index" s.v[1].s[:p] .= 1
+    @test written(s -> s.v[1].s[[:p]] .= 91) == []
+    @test_throws "No such index" s.p.v[1, :a]
     @test isempty(s.p.v[1, [:a]])
 end
 
 @testset "aliased parameter" begin
-    @test s.v[1, :pal] == s.p.v[1, :pal] == 101
+    @test s.v[1, :pal] == s.v.obs[1, :pal] == 101
     @test s.v[1, [:pal]] == 101
     @test written(s -> s.v[1, :pal] = 91) == [(1, :p) => 91]
     @test written(s -> s.p[VIndex(1, :pal)] = 91) == [(1, :p) => 91]
-    # behind the parameter switch the alias can only be read by its single name
+    # an alias is an observable, so the parameter switch excludes it
+    @test_throws "No such index" s.p.v[1, :pal]
     @test isempty(s.p.v[1, [:pal]])
     @test_throws "No such index" s.p.v[1, :pal] = 1
-    @test written(s -> s.p.v[1, :pal] .= 91) == []
+    @test_throws "No such index" s.p.v[1, :pal] .= 1
     # a pattern matching both names gives the parameter twice, on writes the last value wins
     @test s.v[1, "p"] == [101, 101]
     @test written(s -> s.v[1, "p"] = [91, 92]) == [(1, :p) => 92]
@@ -342,14 +360,14 @@ end
 @testset "other containers" begin
     frozen = FrozenNWState(state())
     @test frozen.v[1, [:b, :a]] == [2, 1]
-    @test_throws "Cannot resolve observable" frozen.v[1, :nope]
+    @test_throws "No such index" frozen.v[1, :nope]
     @test isempty(frozen.v[1, [:nope]])
-    @test frozen.p.v[1, :a] == 1 # the parameter switch is ignored
+    @test_throws "No such index" frozen.p.v[1, :a]
     @test isempty(frozen.p.v[1, [:a]])
 
     no_p = state(nothing)
     @test no_p.v[:, :a] == [1, 4, 5]
-    @test_throws MethodError no_p.v[1, :p]
+    @test_throws "No such index" no_p.v[1, :p]
     @test isempty(no_p.v[1, [:p]])
     no_p.v[1, :a] .= 91
     @test no_p.v[1, :a] == 91

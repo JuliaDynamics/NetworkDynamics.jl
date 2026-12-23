@@ -747,6 +747,7 @@ _explain_compfilter(::Nothing) = "any components"
 
 _explain_varfilter(x) = repr(x) # fallback
 _explain_varfilter(::Nothing) = "any symbol" # fallback
+_explain_varfilter(x::Int) = "variable #$x"
 _explain_varfilter(x::AbstractArray) = join(map(_explain_varfilter, x), " or ")
 function _explain_varfilter(x::Symbol)
     "symbols named :$x"
