@@ -518,7 +518,10 @@ Generate collections of valid symbolic indices with flexible filtering criteria.
   - `:name` - matches variable `:name` exactly
   - `"namepart"` or `r"namepart"` - matches by `contains(variable_name, pattern)`
   - `StateIdx(1)` or `ParamIdx(1)` - matches by numeric position
-  - Vector-like: `[:foo, StateIdx(1), r"part"]` matches any of the filters
+  - Vector-like: `[:foo, StateIdx(1), r"part"]` looks up one filter after the other
+
+Lists (`compfilter` and `varfilter`) are resolved entry by entry, so the indices come in the written
+order. Entries without a match are skipped, something matched by two entries appears twice.
 
 ## Keyword Arguments
 - `s=true` - include states
@@ -551,18 +554,8 @@ function generate_indices(inpr, compfilter=nothing, varfilter=nothing; s=true, p
     indices = !just_count ? SymbolicIndex[] : nothing
     types = return_types ? Symbol[] : nothing
 
-    # potentially wrap varfilter
-    if varfilter isa Union{Int, Colon, AbstractVector{Int}, NTuple{<:Any, Int}}
-        if s
-            varfilter = StateIdx(varfilter)
-        elseif p && !s
-            varfilter = ParamIdx(varfilter)
-        else
-            throw(ArgumentError("varfilter as Int or collection of Ints only makes sense if either s or p is true."))
-        end
-    end
-
     switches = (; s, p, out, obs, in)
+    varfilter = _normalize_varfilter(varfilter, switches)
     count = _collect_indices!(nw, indices, types, compfilter, varfilter, switches)
     @assert isnothing(indices) || count == length(indices)
 
@@ -575,64 +568,98 @@ function generate_indices(inpr, compfilter=nothing, varfilter=nothing; s=true, p
     end
 end
 generate_indices(inpr, s::SymbolicIndex; kwargs...) = generate_indices(inpr, idxtype(s)(s.compidx), s.subidx; kwargs...)
-function _collect_indices!(nw, indices, types, compfilter, varfilter, switches)
-    all_verts = VIndex(1:nv(nw))
-    all_edges = EIndex(1:ne(nw))
-    vidxs = Iterators.filter(compidx -> match_compfilter(nw, compfilter, compidx), all_verts)
-    eidxs = Iterators.filter(compidx -> match_compfilter(nw, compfilter, compidx), all_edges)
-    count_v = _collect_symbols!(nw, indices, types, vidxs, varfilter, switches)
-    count_e = _collect_symbols!(nw, indices, types, eidxs, varfilter, switches)
-    count_v + count_e
+# plain numbers become StateIdx or ParamIdx, lists become lists of single filters
+function _normalize_varfilter(varfilter, switches)
+    if varfilter isa Union{AbstractVector, Tuple, ITERATABLE_NUMERIC_SUB_IDX}
+        [_normalize_varfilter(entry, switches) for entry in varfilter]
+    elseif !(varfilter isa Union{Int, Colon})
+        varfilter
+    elseif switches.s
+        StateIdx(varfilter)
+    elseif switches.p
+        ParamIdx(varfilter)
+    else
+        throw(ArgumentError("varfilter as Int or collection of Ints only makes sense if either s or p is true."))
+    end
 end
-function _collect_symbols!(nw, indices, types, compidxs, varfilter, switches)
+# Finds the components for the compfilter and collects the matching symbols of each one. A list
+# calls the function again for every entry, which is what keeps the written order.
+# Pushes to `indices` and `types` (unless they are nothing) and returns the number of matches.
+function _collect_indices!(nw, indices, types, compfilter, varfilter, switches)
+    collect_entry(entry) = _collect_indices!(nw, indices, types, entry, varfilter, switches)
+    collect_component(cidx) = _collect_symbols!(nw, indices, types, cidx, varfilter, switches)
+
+    if compfilter isa Union{AbstractVector, Tuple}
+        # apply over each entry of filter
+        sum(collect_entry, compfilter; init=0)
+    elseif compfilter isa SymbolicIndex{<:Union{AbstractVector, Tuple}}
+        # filter is vec wrapped in VIndex/EIndex, apply over each "child"
+        sum(c -> collect_entry(idxtype(compfilter)(c)), compfilter.compidx; init=0)
+    elseif compfilter isa SymbolicIndex{Int}
+        # filter is expliict component, no need to search
+        ncomps = compfilter isa VIndex ? nv(nw) : ne(nw)
+        compfilter.compidx in 1:ncomps ? collect_component(compfilter) : 0
+    else
+        # else: run full VIndex/EIndex list against filter
+        ismatch(cidx) = match_compfilter(nw, compfilter, cidx)
+        count_v = sum(collect_component, Iterators.filter(ismatch, VIndex(1:nv(nw))); init=0)
+        count_e = sum(collect_component, Iterators.filter(ismatch, EIndex(1:ne(nw))); init=0)
+        count_v + count_e
+    end
+end
+# Collects the symbols of the single component `cidx` which match the varfilter. Goes through states,
+# parameters, outputs, inputs and observables, as far as they are switched on.
+# Lists are handled like above, one entry after the other.
+function _collect_symbols!(nw, indices, types, cidx, varfilter::AbstractVector, switches)
+    sum(entry -> _collect_symbols!(nw, indices, types, cidx, entry, switches), varfilter; init=0)
+end
+function _collect_symbols!(nw, indices, types, cidx, varfilter, switches)
     counter = 0
-    for cidx in compidxs
-        comp = getcomp(nw, cidx)
-        if switches.s
-            for (i, s) in enumerate(sym(comp))
-                if match_varfilter(comp, varfilter, s, StateIdx(i))
-                    !isnothing(indices) && push!(indices, idxtype(cidx)(cidx.compidx, s))
-                    !isnothing(types) && push!(types, :states)
-                    counter += 1
-                end
+    comp = getcomp(nw, cidx)
+    if switches.s
+        for (i, s) in enumerate(sym(comp))
+            if match_varfilter(comp, varfilter, s, StateIdx(i))
+                !isnothing(indices) && push!(indices, idxtype(cidx)(cidx.compidx, s))
+                !isnothing(types) && push!(types, :states)
+                counter += 1
             end
         end
-        if switches.p
-            for (i, s) in enumerate(psym(comp))
-                if match_varfilter(comp, varfilter, s, ParamIdx(i))
-                    !isnothing(indices) && push!(indices, idxtype(cidx)(cidx.compidx, s))
-                    !isnothing(types) && push!(types, :parameters)
-                    counter += 1
-                end
+    end
+    if switches.p
+        for (i, s) in enumerate(psym(comp))
+            if match_varfilter(comp, varfilter, s, ParamIdx(i))
+                !isnothing(indices) && push!(indices, idxtype(cidx)(cidx.compidx, s))
+                !isnothing(types) && push!(types, :parameters)
+                counter += 1
             end
         end
-        if switches.out
-            for s in outsym_flat(comp)
-                switches.s && s ∈ sym(comp) && continue
-                if match_varfilter(comp, varfilter, s)
-                    !isnothing(indices) && push!(indices, idxtype(cidx)(cidx.compidx, s))
-                    !isnothing(types) && push!(types, :outputs)
-                    counter += 1
-                end
+    end
+    if switches.out
+        for s in outsym_flat(comp)
+            switches.s && s ∈ sym(comp) && continue
+            if match_varfilter(comp, varfilter, s)
+                !isnothing(indices) && push!(indices, idxtype(cidx)(cidx.compidx, s))
+                !isnothing(types) && push!(types, :outputs)
+                counter += 1
             end
         end
-        # insym slighly unstable for unknown comp, tried with function barrier but didnt help
-        if switches.in && hasinsym(comp)
-            for s::Symbol in insym_all(comp)
-                if match_varfilter(comp, varfilter, s)
-                    !isnothing(indices) && push!(indices, idxtype(cidx)(cidx.compidx, s))
-                    !isnothing(types) && push!(types, :inputs)
-                    counter += 1
-                end
+    end
+    # insym slighly unstable for unknown comp, tried with function barrier but didnt help
+    if switches.in && hasinsym(comp)
+        for s::Symbol in insym_all(comp)
+            if match_varfilter(comp, varfilter, s)
+                !isnothing(indices) && push!(indices, idxtype(cidx)(cidx.compidx, s))
+                !isnothing(types) && push!(types, :inputs)
+                counter += 1
             end
         end
-        if switches.obs
-            for s in obssym(comp)
-                if match_varfilter(comp, varfilter, s)
-                    !isnothing(indices) && push!(indices, idxtype(cidx)(cidx.compidx, s))
-                    !isnothing(types) && push!(types, :observables)
-                    counter += 1
-                end
+    end
+    if switches.obs
+        for s in obssym(comp)
+            if match_varfilter(comp, varfilter, s)
+                !isnothing(indices) && push!(indices, idxtype(cidx)(cidx.compidx, s))
+                !isnothing(types) && push!(types, :observables)
+                counter += 1
             end
         end
     end
@@ -640,9 +667,7 @@ function _collect_symbols!(nw, indices, types, compidxs, varfilter, switches)
 end
 
 match_compfilter(nw, filter::Nothing, idx) = true
-function match_compfilter(nw, filter::Union{AbstractVector, Tuple}, idx)
-    any(f -> match_compfilter(nw, f, idx), filter)
-end
+# only for lists inside of a pair, all other lists are resolved entry by entry
 function match_compfilter(nw, filter::SymbolicIndex{<:Union{AbstractVector, Tuple}}, idx)
     _comptypematch(idx, filter) && any(f -> match_compfilter(nw, f, idx), filter)
 end
@@ -668,7 +693,6 @@ _comptypematch(idx, filter) = idxtype(idx) == idxtype(filter)
 
 match_varfilter(comp, filter, sym) = match_varfilter(comp, filter, sym, nothing)
 match_varfilter(comp, filter::Nothing, sym, _) = true
-match_varfilter(comp, filter::Union{AbstractVector, Tuple}, sym, _) = any(f -> match_varfilter(comp, f, sym), filter)
 match_varfilter(comp, filter::Symbol, sym, _) = sym == filter
 match_varfilter(comp, filter::Union{AbstractString,Regex}, sym, _) = occursin(filter, string(sym))
 # matching for ParamIdx/StateIdx

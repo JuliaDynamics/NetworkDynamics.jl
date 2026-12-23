@@ -45,49 +45,61 @@ end
     @test s[VIndex([3, 1], :a)] == [5, 1]
     @test s[VIndex(1, [:b, :b])] == [2, 2]
 
-    # BUG: the proxy returns storage order
-    @test s.v[1, [:b, :a]] == [1, 2]
-    @test s.v[1, (:b, :a)] == [1, 2]
-    @test s.v[1][[:b, :a]] == [1, 2]
-    @test s.v[1, [2, 1]] == [1, 2]
-    @test s.v[1, 2:-1:1] == [1, 2]
-    @test s.v[[3, 1], :a] == [1, 5]
-    @test s.v[3:-1:1, :a] == [1, 4, 5]
-    @test s.v[[:load, :gen], :a] == [1, 4, 5]
-    @test s.e[[2, 1], :K] == [106, 107]
-    @test s.e[[2=>3, 1=>2], :K] == [106, 107]
+    # the proxy does the same
+    @test s.v[1, [:b, :a]] == [2, 1]
+    @test s.v[1, (:b, :a)] == [2, 1]
+    @test s.v[1][[:b, :a]] == [2, 1]
+    @test s.v[1, [2, 1]] == [2, 1]
+    @test s.v[1, 2:-1:1] == [2, 1]
+    @test s.v[1, StateIdx(2:-1:1)] == [2, 1]
+    @test s.v[[3, 1], :a] == [5, 1]
+    @test s.v[3:-1:1, :a] == [5, 4, 1]
+    @test s.v[[:load, :gen], :a] == [4, 5, 1]
+    @test s.e[[2, 1], :K] == [107, 106]
+    @test s.e[[2=>3, 1=>2], :K] == [107, 106]
 
-    # BUG: writes put the values on the wrong symbols
-    @test written(s -> s.v[1, [:b, :a]] = [91, 92]) == [(1, :a) => 91, (1, :b) => 92]
-    @test written(s -> s.v[1, [:b, :a]] .= [91, 92]) == [(1, :a) => 91, (1, :b) => 92]
-    @test written(s -> s.v[1][[:b, :a]] = [91, 92]) == [(1, :a) => 91, (1, :b) => 92]
-    @test written(s -> s.v[[3, 1], :a] = [91, 92]) == [(1, :a) => 91, (3, :a) => 92]
-    @test written(s -> s.e[[2, 1], :K] = [91, 92]) == [(1, :K) => 91, (2, :K) => 92]
+    @test written(s -> s.v[1, [:b, :a]] = [91, 92]) == [(1, :a) => 92, (1, :b) => 91]
+    @test written(s -> s.v[1, [:b, :a]] .= [91, 92]) == [(1, :a) => 92, (1, :b) => 91]
+    @test written(s -> s.v[1][[:b, :a]] = [91, 92]) == [(1, :a) => 92, (1, :b) => 91]
+    @test written(s -> s.v[[3, 1], :a] = [91, 92]) == [(1, :a) => 92, (3, :a) => 91]
+    @test written(s -> s.e[[2, 1], :K] = [91, 92]) == [(1, :K) => 92, (2, :K) => 91]
 
-    # BUG: same for lists on both sides, and across states and parameters
-    @test s.v[[1, 2], [:a, :b]] == [1, 2, 3, 4]
-    @test s.v[1, [:p, :a]] == [1, 101]
-    @test written(s -> s.v[[2, 1], [:b]] = [91, 92]) == [(1, :b) => 91, (2, :b) => 92]
-    @test matches(FilteringProxy(s)([EIndex(1), VIndex(1)]).p) == [(1, :p), (1, :q), (1, :K)]
+    # lists on both sides: components are the outer loop, variables the inner one
+    @test s.v[[1, 2], [:a, :b]] == [1, 2, 4, 3]
+    @test s.v[[2, 1], [:a, :b]] == [4, 3, 1, 2]
+    @test written(s -> s.v[[2, 1], [:b]] = [91, 92]) == [(1, :b) => 92, (2, :b) => 91]
+    # across states and parameters, vertices and edges
+    @test s.v[1, [:p, :a]] == [101, 1]
+    @test matches(FilteringProxy(s)([EIndex(1), VIndex(1)]).p) == [(1, :K), (1, :p), (1, :q)]
+    # nested lists
+    @test s.v[[[3, 2], 1], :a] == [5, 4, 1]
+    @test s.v[1, [[:p, :b], :a]] == [101, 2, 1]
+    # storage order within a pattern or colon
+    @test s.v[2, ["a", :b]] == [4, 3]
+    @test s.v[2, r"^(a|b)$"] == [3, 4]
 
-    # duplicates and overlapping patterns are merged
-    @test s.v[1, [:b, :b]] == 2
-    @test s.v[1, ["b", r"^a|b"]] == [1, 2]
+    # duplicates stay
+    @test s.v[1, [:b, :b]] == [2, 2]
+    @test s.v[1, ["b", r"^a|b"]] == [2, 1, 2]
+    @test s.v[[1, :gen], :a] == [1, 1]
+    @test written(s -> s.v[1, [:b, :b]] = [91, 92]) == [(1, :b) => 92]
 
     # with subindex inside, a VIndex goes past the proxy and keeps the order
     @test s.v[VIndex(1, [:b, :a])] == [2, 1]
     @test FilteringProxy(s)[[VIndex(3, :a), VIndex(1, :a)]] == [5, 1]
-    # BUG: ... but not for writes
-    @test written(s -> s.v[VIndex(1, [:b, :a])] = [91, 92]) == [(1, :a) => 91, (1, :b) => 92]
+    @test written(s -> s.v[VIndex(1, [:b, :a])] = [91, 92]) == [(1, :a) => 92, (1, :b) => 91]
+    # BUG: a list of them can be read but not written
     @test_throws MethodError s.v[[VIndex(3, :a), VIndex(1, :a)]] = [91, 92]
 end
 
 @testset "generate_indices and vidxs use the same filters" begin
     pairs(idxs) = [(i.compidx, i.subidx) for i in idxs]
-    # BUG: storage order
-    @test pairs(vidxs(nw, [3, 1], :a)) == [(1, :a), (3, :a)]
-    @test pairs(vidxs(nw, 1, [:p, :a])) == [(1, :a), (1, :p)]
-    @test pairs(generate_indices(nw, VIndex(1, [:b, :a]))) == [(1, :a), (1, :b)]
+    @test pairs(vidxs(nw, [3, 1], :a)) == [(3, :a), (1, :a)]
+    @test pairs(vidxs(nw, 1, [:p, :a])) == [(1, :p), (1, :a)]
+    @test pairs(generate_indices(nw, VIndex(1, [:b, :a]))) == [(1, :b), (1, :a)]
+    idxs, types = generate_indices(nw, VIndex(1), [:p, :a]; return_types=true)
+    @test types == [:parameters, :states]
+    @test generate_indices(nw, VIndex([3, 1]), [:a, :b]; just_count=true) == 3
     # misses are dropped
     @test isempty(vidxs(nw, 1, :nope))
     @test isempty(vidxs(nw, 99, :a))
@@ -100,11 +112,9 @@ end
     @test s.v[1, StateIdx(2)] == 2
     @test s.v[1, StateIdx(1:2)] == [1, 2]
     @test s[VIndex(1, [StateIdx(1), StateIdx(2)])] == [1, 2]
-    # BUG: StateIdx and ParamIdx never match inside a list
-    @test isempty(s.v[1, [StateIdx(1), StateIdx(2)]])
-    @test s.v[1, [ParamIdx(2), :a]] == 1
-    # BUG: integers and names cannot be mixed
-    @test_throws MethodError s.v[1, [:a, 2]]
+    @test s.v[1, [StateIdx(1), StateIdx(2)]] == [1, 2]
+    @test s.v[1, [ParamIdx(2), :a]] == [102, 1]
+    @test s.v[1, [:a, 2]] == [1, 2]
     @test s[VIndex(1, [:a, 2])] == [1, 2]
     # integers and colon mean states, or parameters if there are no states
     @test s.v[1, :] == [1, 2]
@@ -321,17 +331,17 @@ end
 
     # a list of component indices
     fp = FilteringProxy(s)[[VIndex(3), VIndex(1)]]
-    @test first.(matches(fp.s)) == [1, 1, 3]
+    @test first.(matches(fp.s)) == [3, 1, 1]
     # BUG: cannot be refined any further
     @test_throws MethodError fp[:a]
-    @test FilteringProxy(s)[VIndex([3, 1]), :a] == [1, 5]
+    @test FilteringProxy(s)[VIndex([3, 1]), :a] == [5, 1]
     # BUG: a new component cannot replace the old one, ambiguous method
     @test_throws MethodError s.v[1][VIndex(2)]
 end
 
 @testset "other containers" begin
     frozen = FrozenNWState(state())
-    @test frozen.v[1, [:b, :a]] == [1, 2]
+    @test frozen.v[1, [:b, :a]] == [2, 1]
     @test_throws "Cannot resolve observable" frozen.v[1, :nope]
     @test isempty(frozen.v[1, [:nope]])
     @test frozen.p.v[1, :a] == 1 # the parameter switch is ignored
@@ -360,7 +370,6 @@ end
     # BUG: throws if the filter itself is not valid
     @test_throws "varfilter as Int" str(s.v.out(1, 1))
     @test_throws MethodError str(s.v(1=>2))
-    @test_throws MethodError str(s.v(1, [:a, 2]))
     @test_throws MethodError str(s.v([VIndex(1)]))
     # BUG: " Filtering for " goes to stdout instead of io
     @test !contains(str(s.v(1, :nope)), "Filtering for")

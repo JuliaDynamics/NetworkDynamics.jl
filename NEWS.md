@@ -29,6 +29,9 @@
 - `constrain_obs_defaults=true` pins values written to observables by init formulas as well.
   Observable defaults which the other defaults already determine get no constraint, they are
   checked before the solve and throw if they disagree ([#464]).
+- Fix: lists in `s.v[...]`, `s.e[...]`, `generate_indices` and `vidxs`/`eidxs` keep their order.
+  `s.v[1, [:b, :a]] = [1, 2]` used to write the values to the wrong symbols. Entries which match
+  the same symbol are no longer merged, `StateIdx` and `ParamIdx` work inside of lists.
 
 [#460]: https://github.com/JuliaDynamics/NetworkDynamics.jl/pull/460
 [#461]: https://github.com/JuliaDynamics/NetworkDynamics.jl/pull/461
