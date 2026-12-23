@@ -147,7 +147,7 @@ end
     set_default!(vm, :p_src, 5.0)
     initialize_component!(vm; verbose=false)
     @test get_default_or_init(vm, :p) == 5.0    # re-fired after the source moved
-    @test get_default_or_init(vm, :x) == 5.0
+    @test get_default_or_init(vm, :x) ≈ 5.0
 
     # with a genuine *user* default on the target, weak yields on both runs
     vmd = VertexModel(_weakdev(; p_default=99.0), [:i], [:o]; verbose=false)

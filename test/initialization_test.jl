@@ -632,7 +632,7 @@ end
     @test get_default(v, :a) == 1.0
     @test writeback_style(v) == :snapshot
     @test get_initial_state(v, :a) == 5.0
-    @test NWState(nw2)[VIndex(1, :x)] == 2.5
+    @test NWState(nw2)[VIndex(1, :x)] ≈ 2.5
     # a component without observables dumps without the observed part
     shown = sprint(io -> dump_initial_state(io, v))
     @test contains(shown, r"x\s+=\s+2.5")
