@@ -1,0 +1,367 @@
+using NetworkDynamics
+using NetworkDynamics: FilteringProxy, FrozenNWState, StateIdx, ParamIdx
+import SymbolicIndexingInterface as SII
+using Graphs
+using Test
+
+# :b is missing on vertex 3, :q only exists on vertex 1, vertices 2 and 3 share their name.
+# :pal is an alias of the parameter :p.
+function test_network()
+    vertex(; kw...) = VertexModel(; f=(dv, v, esum, p, t) -> (dv .= 0; nothing),
+        g=StateMask(1:1), indim=1, insym=[:i], kw...)
+    v1 = vertex(; vidx=1, name=:gen, sym=[:a, :b], psym=[:p, :q],
+        obsf=(o, u, esum, p, t) -> (o[1] = 10u[1]; o[2] = p[1]; nothing), obssym=[:o, :pal],
+        aliasmap=Dict(:pal => :p))
+    v2 = vertex(; vidx=2, name=:load, sym=[:b, :a], psym=[:p])
+    v3 = vertex(; vidx=3, name=:load, sym=[:a], psym=[:r, :p])
+    edge(src, dst) = EdgeModel(; src, dst, name=:line, psym=[:K], outsym=[:P],
+        g=AntiSymmetric((o, vs, vd, p, t) -> (o[1] = p[1] * (vs[1] - vd[1]); nothing)))
+    Network([v1, v2, v3], [edge(1, 2), edge(2, 3)])
+end
+nw = test_network()
+state(p=collect(101.0:100+pdim(nw))) = NWState(nw, collect(1.0:dim(nw)), p)
+
+# run a write on a fresh state, return what changed as [(comp, name) => newvalue, ...]
+function written(write!)
+    s, s0 = state(), state()
+    write!(s)
+    idxs = vcat(SII.variable_symbols(nw), SII.parameter_symbols(nw))
+    [(i.compidx, i.subidx) => s[i] for i in idxs if s[i] != s0[i]]
+end
+matches(proxy) = [(i.compidx, i.subidx) for i in keys(proxy)]
+s = state()
+
+@testset "the values used below" begin
+    @test s[[VIndex(1, :a), VIndex(1, :b)]] == [1, 2]
+    @test s[[VIndex(2, :b), VIndex(2, :a), VIndex(3, :a)]] == [3, 4, 5]
+    @test s[[VIndex(1, :p), VIndex(1, :q), VIndex(2, :p)]] == [101, 102, 103]
+    @test s[[VIndex(3, :r), VIndex(3, :p)]] == [104, 105]
+    @test s[[EIndex(1, :K), EIndex(2, :K)]] == [106, 107]
+end
+
+@testset "order and duplicates in lists" begin
+    # reference: indexing without the proxy keeps the written order
+    @test s[VIndex(1, [:b, :a])] == [2, 1]
+    @test s[VIndex([3, 1], :a)] == [5, 1]
+    @test s[VIndex(1, [:b, :b])] == [2, 2]
+
+    # BUG: the proxy returns storage order
+    @test s.v[1, [:b, :a]] == [1, 2]
+    @test s.v[1, (:b, :a)] == [1, 2]
+    @test s.v[1][[:b, :a]] == [1, 2]
+    @test s.v[1, [2, 1]] == [1, 2]
+    @test s.v[1, 2:-1:1] == [1, 2]
+    @test s.v[[3, 1], :a] == [1, 5]
+    @test s.v[3:-1:1, :a] == [1, 4, 5]
+    @test s.v[[:load, :gen], :a] == [1, 4, 5]
+    @test s.e[[2, 1], :K] == [106, 107]
+    @test s.e[[2=>3, 1=>2], :K] == [106, 107]
+
+    # BUG: writes put the values on the wrong symbols
+    @test written(s -> s.v[1, [:b, :a]] = [91, 92]) == [(1, :a) => 91, (1, :b) => 92]
+    @test written(s -> s.v[1, [:b, :a]] .= [91, 92]) == [(1, :a) => 91, (1, :b) => 92]
+    @test written(s -> s.v[1][[:b, :a]] = [91, 92]) == [(1, :a) => 91, (1, :b) => 92]
+    @test written(s -> s.v[[3, 1], :a] = [91, 92]) == [(1, :a) => 91, (3, :a) => 92]
+    @test written(s -> s.e[[2, 1], :K] = [91, 92]) == [(1, :K) => 91, (2, :K) => 92]
+
+    # BUG: same for lists on both sides, and across states and parameters
+    @test s.v[[1, 2], [:a, :b]] == [1, 2, 3, 4]
+    @test s.v[1, [:p, :a]] == [1, 101]
+    @test written(s -> s.v[[2, 1], [:b]] = [91, 92]) == [(1, :b) => 91, (2, :b) => 92]
+    @test matches(FilteringProxy(s)([EIndex(1), VIndex(1)]).p) == [(1, :p), (1, :q), (1, :K)]
+
+    # duplicates and overlapping patterns are merged
+    @test s.v[1, [:b, :b]] == 2
+    @test s.v[1, ["b", r"^a|b"]] == [1, 2]
+
+    # with subindex inside, a VIndex goes past the proxy and keeps the order
+    @test s.v[VIndex(1, [:b, :a])] == [2, 1]
+    @test FilteringProxy(s)[[VIndex(3, :a), VIndex(1, :a)]] == [5, 1]
+    # BUG: ... but not for writes
+    @test written(s -> s.v[VIndex(1, [:b, :a])] = [91, 92]) == [(1, :a) => 91, (1, :b) => 92]
+    @test_throws MethodError s.v[[VIndex(3, :a), VIndex(1, :a)]] = [91, 92]
+end
+
+@testset "generate_indices and vidxs use the same filters" begin
+    pairs(idxs) = [(i.compidx, i.subidx) for i in idxs]
+    # BUG: storage order
+    @test pairs(vidxs(nw, [3, 1], :a)) == [(1, :a), (3, :a)]
+    @test pairs(vidxs(nw, 1, [:p, :a])) == [(1, :a), (1, :p)]
+    @test pairs(generate_indices(nw, VIndex(1, [:b, :a]))) == [(1, :a), (1, :b)]
+    # misses are dropped
+    @test isempty(vidxs(nw, 1, :nope))
+    @test isempty(vidxs(nw, 99, :a))
+    @test pairs(vidxs(nw, :load, :a)) == [(2, :a), (3, :a)]
+    # BUG: the :a and :b are ignored
+    @test length(generate_indices(nw, [VIndex(1, :a), VIndex(2, :b)])) > 2
+end
+
+@testset "numeric subindices in lists" begin
+    @test s.v[1, StateIdx(2)] == 2
+    @test s.v[1, StateIdx(1:2)] == [1, 2]
+    @test s[VIndex(1, [StateIdx(1), StateIdx(2)])] == [1, 2]
+    # BUG: StateIdx and ParamIdx never match inside a list
+    @test isempty(s.v[1, [StateIdx(1), StateIdx(2)]])
+    @test s.v[1, [ParamIdx(2), :a]] == 1
+    # BUG: integers and names cannot be mixed
+    @test_throws MethodError s.v[1, [:a, 2]]
+    @test s[VIndex(1, [:a, 2])] == [1, 2]
+    # integers and colon mean states, or parameters if there are no states
+    @test s.v[1, :] == [1, 2]
+    @test s.p.v[1, :] == [101, 102]
+    @test_throws "varfilter as Int" s.v[1].obs[:]
+    @test isempty(s.e[1, 1])
+end
+
+@testset "shape of the result: depends on the number of matches" begin
+    # one component, one name
+    @test s.v[1, :b] == 2
+    @test s.v[:gen, :b] == 2
+    # everything else is a scalar for one match and a vector otherwise
+    @test s.v[1, 2] == 2
+    @test s.v[1, [:b]] == 2
+    @test s.v[[1], :b] == 2
+    @test s.v[1, "b"] == 2
+    @test s.v[:, :q] == 102      # only vertex 1 has a :q
+    @test s.v[:, :b] == [2, 3]
+    @test s.v[:, :nope] == []
+    # without the proxy the type of the index decides
+    @test s[VIndex(1, [:b])] == [2]
+    @test s[VIndex([1], :b)] == [2]
+end
+
+@testset "reading something which does not exist" begin
+    # one component, one name: throws
+    @test_throws "Invalid symbol" s.v[1, :nope]
+    @test_throws "Invalid symbol" s.v[1][:nope]
+    @test_throws "Invalid symbol" s.v[1, StateIdx(9)]
+    @test_throws BoundsError s.v[99, :a]
+    @test_throws "might not be unique" s.v[:nope, :a]
+    # ... but not for a plain integer
+    @test isempty(s.v[1, 9])
+    @test isempty(s.v[99, 1])
+    @test isempty(s.v[:nope, 1])
+    # lists, patterns and colon: dropped
+    @test isempty(s.v[1, [:nope]])
+    @test isempty(s.v[1, "nope"])
+    @test isempty(s.v[:, :nope])
+    @test isempty(s.v["nope", :a])
+    @test s.v[1, [:b, :nope]] == 2
+    @test s.v[[1, 99], :a] == 1
+    @test s.v[[:gen, :nope], :a] == 1
+    # without the proxy those throw
+    @test_throws "Invalid symbol" s[VIndex(1, [:b, :nope])]
+    @test_throws BoundsError s[VIndex([1, 99], :a)]
+end
+
+@testset "writing something which does not exist" begin
+    # = always throws if there is no match at all
+    @test_throws "No such index" s.v[1, :nope] = 1
+    @test_throws "No such index" s.v[1, 9] = 1
+    @test_throws "No such index" s.v[99, :a] = 1
+    @test_throws "No such index" s.v[1, [:nope]] = [1]
+    @test_throws "No such index" s.v[:, :nope] = 1
+    @test_throws "No such index" s.v[:, :nope] = Float64[]
+    # .= does not
+    @test written(s -> s.v[1, :nope] .= 91) == []
+    @test written(s -> s.v[1, 9] .= 91) == []
+    @test written(s -> s.v[99, :a] .= 91) == []
+    @test written(s -> s.v[:nope, :a] .= 91) == []
+    @test written(s -> s.v[1, [:nope]] .= 91) == []
+    @test written(s -> s.v[:, :nope] .= 91) == []
+    # ... unless the old value is read
+    @test_throws "Invalid symbol" s.v[1, :nope] .+= 1
+    @test written(s -> s.v[:, :nope] .+= 1) == []
+    # partial match: the missing one is dropped
+    @test written(s -> s.v[:, :b] .= 91) == [(1, :b) => 91, (2, :b) => 91]
+    @test written(s -> s.v[1, [:b, :nope]] .= 91) == [(1, :b) => 91]
+    @test written(s -> s.v[1, [:b, :nope]] = 91) == [(1, :b) => 91]
+    @test_throws DimensionMismatch s.v[[1, 2], [:b, :nope]] = [1, 2, 3, 4]
+end
+
+@testset "number of values in a write" begin
+    # one to one, N to N
+    @test written(s -> s.v[1, :a] = 91) == [(1, :a) => 91]
+    @test written(s -> s.v[1, [:a, :b]] = [91, 92]) == [(1, :a) => 91, (1, :b) => 92]
+    @test written(s -> s.v[1, [:a, :b]] = (91, 92)) == [(1, :a) => 91, (1, :b) => 92]
+    @test written(s -> s.v[1, [:a, :b]] .= [91, 92]) == [(1, :a) => 91, (1, :b) => 92]
+    # one to N only with .=
+    @test_throws DimensionMismatch s.v[1, [:a, :b]] = 1
+    @test written(s -> s.v[1, [:a, :b]] .= 91) == [(1, :a) => 91, (1, :b) => 91]
+    @test written(s -> s.v[1, [:a, :b]] .= [91]) == [(1, :a) => 91, (1, :b) => 91]
+    # N to M
+    @test_throws DimensionMismatch s.v[:, :a] = [1, 2]
+    @test_throws DimensionMismatch s.v[:, :a] .= [1, 2]
+    @test_throws DimensionMismatch s.v[1, :a] = [1, 2]
+    @test_throws DimensionMismatch s.v[1, :a] .= [1, 2]
+    @test_throws DimensionMismatch s.v[:, :nope] .= [1, 2]
+    # BUG: N to N fails for N=1, the single match counts as a scalar
+    @test_throws MethodError s.v[1, [:a]] = [91]
+    @test_throws MethodError s.v[[1], :a] = [91]
+    @test_throws MethodError s.v[:, :q] = [91]
+    @test_throws MethodError s.v[1, [:a]] = (91,)
+    @test written(s -> s.v[1, [:a]] .= [91]) == [(1, :a) => 91]
+end
+
+@testset "a name shared by several components" begin
+    # reading one name throws, everything else matches all of them
+    @test_throws "might not be unique" s.v[:load, :a]
+    @test s.v[:load, [:a]] == [4, 5]
+    @test s.v[:load, "a"] == [4, 5]
+    @test s.v[:load, 1] == [3, 5]
+    @test written(s -> s.v[:load, :a] .= 91) == [(2, :a) => 91, (3, :a) => 91]
+    @test written(s -> s.v[:load, :a] = [91, 92]) == [(2, :a) => 91, (3, :a) => 92]
+    @test_throws DimensionMismatch s.v[:load, :a] = 91
+    # also if only one of them has the variable
+    @test_throws "might not be unique" s.v[:load, :b]
+    @test written(s -> s.v[:load, :b] = 91) == [(2, :b) => 91]
+    @test_throws "might not be unique" s.e[:line, :K]
+    @test_throws "Could not resolve edge source" s.e[:load=>:load, :K]
+    @test s.e[:load=>:load, [:K]] == 107
+end
+
+@testset "edges as pairs" begin
+    @test s.e[1=>2, :K] == 106
+    @test s.e[1=>2, [:K]] == 106
+    @test_throws "Maybe you meant the reverse edge" s.e[2=>1, :K]
+    @test isempty(s.e[2=>1, [:K]])
+    @test_throws "No such index" s.e[2=>1, :K] = 1
+    @test written(s -> s.e[2=>1, :K] .= 91) == []
+    # patterns inside the pair: reading one name throws, the rest works
+    @test_throws "Could not resolve edge source" s.e[r"gen"=>r"load", :K]
+    @test s.e[r"gen"=>r"load", [:K]] == 106
+    @test written(s -> s.e[r"gen"=>r"load", :K] = 91) == [(1, :K) => 91]
+end
+
+@testset "parallel edges" begin
+    vertex(i) = VertexModel(; f=(dv, v, esum, p, t) -> (dv .= 0; nothing), g=StateMask(1:1),
+        vidx=i, name=Symbol(:n, i), sym=[:a])
+    edge(name) = EdgeModel(; src=1, dst=2, name, psym=[:K], outsym=[:P],
+        g=AntiSymmetric((o, vs, vd, p, t) -> (o[1] = p[1] * (vs[1] - vd[1]); nothing)))
+    parallel_nw = Network([vertex(1), vertex(2)], [edge(:e1), edge(:e2)])
+    parallel = NWState(parallel_nw, [1.0, 2.0], [11.0, 12.0])
+    @test_throws "Ambiguous Index" parallel.e[1=>2, :K]
+    @test parallel.e[1=>2, [:K]] == [11, 12]
+    parallel.e[1=>2, :K] .= 91
+    @test parallel.e[:, :K] == [91, 91]
+end
+
+@testset "type switches" begin
+    @test s.v.p[1, 1] == s.p.v[1, 1] == 101
+    @test s.v.p[1, [1, 2]] == [101, 102]
+    @test_throws "varfilter as Int" s.v.out[1, 1]
+    @test s.v.out[:, :a] == [1, 5] # the output of vertex 2 is :b
+    @test s.v.obs[1, :o] == 10
+    @test s.v.in[1, :i] == s.v[1, :i]
+    @test s.v.s[1, ParamIdx(1)] == 101
+    # a VIndex with subindex ignores the switch when reading
+    @test s.v.p[VIndex(1, :a)] == 1
+    @test_throws "No such index" s.v.p[VIndex(1, :a)] = 1
+    # reading one name of one component ignores the switch, everything else respects it
+    @test s.v[1].s[:p] == 101
+    @test isempty(s.v[1].s[[:p]])
+    @test isempty(s.v[1].s["p"])
+    @test_throws "No such index" s.v[1].s[:p] = 1
+    @test written(s -> s.v[1].s[:p] .= 91) == []
+    # NWParameter throws, because it has no states
+    @test_throws "Invalid symbol" s.p.v[1, :a]
+    @test isempty(s.p.v[1, [:a]])
+end
+
+@testset "aliased parameter" begin
+    @test s.v[1, :pal] == s.p.v[1, :pal] == 101
+    @test s.v[1, [:pal]] == 101
+    @test written(s -> s.v[1, :pal] = 91) == [(1, :p) => 91]
+    @test written(s -> s.p[VIndex(1, :pal)] = 91) == [(1, :p) => 91]
+    # behind the parameter switch the alias can only be read by its single name
+    @test isempty(s.p.v[1, [:pal]])
+    @test_throws "No such index" s.p.v[1, :pal] = 1
+    @test written(s -> s.p.v[1, :pal] .= 91) == []
+    # a pattern matching both names gives the parameter twice, on writes the last value wins
+    @test s.v[1, "p"] == [101, 101]
+    @test written(s -> s.v[1, "p"] = [91, 92]) == [(1, :p) => 92]
+end
+
+@testset "states, parameters and observables in one write" begin
+    @test written(s -> s.v[1, [:a, :p]] = [91, 92]) == [(1, :a) => 91, (1, :p) => 92]
+    @test_throws "Cannot create view" s.v[1, [:a, :p]] .= 91
+    @test_throws "Cannot create view" s.v[1] .= 91
+    @test_throws "Invalid symbol" s.v[1, :o] = 1
+    @test_throws "observables are not allowed" s.v[1, :o] .= 1
+end
+
+@testset "refining step by step" begin
+    @test s.v[1] isa FilteringProxy
+    @test s.v(1, :a) isa FilteringProxy
+    @test s.v(1, :a)[] == 1
+    # a second variable filter replaces the first one
+    @test matches(s.v(1)("a")("b")) == [(1, :b)]
+    @test s.v(1, :a)[:b] == 2
+    # empty lists
+    @test isempty(s.v[1, Symbol[]])
+    @test isempty(s.v[Int[], :a])
+    @test isempty(s.v[Int[]]) # not a proxy
+    # BUG: an empty list of variables replaces the component filter
+    @test s.v(1, Symbol[]).compfilter == Symbol[]
+    # no variable filter: reading gives a proxy or every type, writing works directly
+    @test s.v[1].p isa FilteringProxy
+    @test length(s.v[1][]) == 7
+    @test written(s -> s.v.p[1] = [91, 92]) == [(1, :p) => 91, (1, :q) => 92]
+
+    # writing through the call syntax
+    @test written(s -> s.v(1, [:a, :b]) .= 91) == [(1, :a) => 91, (1, :b) => 91]
+    @test written(s -> s.v(1, [:a, :b])[] = [91, 92]) == [(1, :a) => 91, (1, :b) => 92]
+    @test written(s -> s.v(1, [:a, :b])[] .= [91, 92]) == [(1, :a) => 91, (1, :b) => 92]
+    # BUG: only a scalar can be broadcast onto a proxy
+    @test written(s -> s.v[1].p .= 91) == [(1, :p) => 91, (1, :q) => 91]
+    @test_throws DimensionMismatch s.v(1, [:a, :b]) .= [91, 92]
+    @test_throws DimensionMismatch s.v[1].p .= [91, 92]
+    @test_throws MethodError s.v(1, :a) .= [91]
+    @test_throws MethodError s.v[1].p .+= 1
+
+    # a list of component indices
+    fp = FilteringProxy(s)[[VIndex(3), VIndex(1)]]
+    @test first.(matches(fp.s)) == [1, 1, 3]
+    # BUG: cannot be refined any further
+    @test_throws MethodError fp[:a]
+    @test FilteringProxy(s)[VIndex([3, 1]), :a] == [1, 5]
+    # BUG: a new component cannot replace the old one, ambiguous method
+    @test_throws MethodError s.v[1][VIndex(2)]
+end
+
+@testset "other containers" begin
+    frozen = FrozenNWState(state())
+    @test frozen.v[1, [:b, :a]] == [1, 2]
+    @test_throws "Cannot resolve observable" frozen.v[1, :nope]
+    @test isempty(frozen.v[1, [:nope]])
+    @test frozen.p.v[1, :a] == 1 # the parameter switch is ignored
+    @test isempty(frozen.p.v[1, [:a]])
+
+    no_p = state(nothing)
+    @test no_p.v[:, :a] == [1, 4, 5]
+    @test_throws MethodError no_p.v[1, :p]
+    @test isempty(no_p.v[1, [:p]])
+    no_p.v[1, :a] .= 91
+    @test no_p.v[1, :a] == 91
+    # BUG: typo in `view`, .= only works for one index
+    @test_throws MethodError no_p.v[:, :a] .= 91
+    @test_throws MethodError no_p.v[:, :nope] .= 91
+
+    @test_throws "Cannot change a FrozenNWState" frozen.v[1, :a] = 1
+    @test_throws "read only snapshot" frozen.v[1, :a] .= 1
+end
+
+@testset "show" begin
+    str(proxy) = redirect_stdout(() -> repr(MIME("text/plain"), proxy), devnull)
+    @test contains(str(s.v(1, :a)), "VIndex(1, :a)")
+    for proxy in [s.v(1, :nope), s.v(99, :a), s.v(:nope), s.v(1, [:nope]), s.v("nope")]
+        @test contains(str(proxy), "No indices matching filter!")
+    end
+    # BUG: throws if the filter itself is not valid
+    @test_throws "varfilter as Int" str(s.v.out(1, 1))
+    @test_throws MethodError str(s.v(1=>2))
+    @test_throws MethodError str(s.v(1, [:a, 2]))
+    @test_throws MethodError str(s.v([VIndex(1)]))
+    # BUG: " Filtering for " goes to stdout instead of io
+    @test !contains(str(s.v(1, :nope)), "Filtering for")
+end

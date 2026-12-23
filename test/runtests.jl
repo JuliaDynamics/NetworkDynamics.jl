@@ -57,6 +57,7 @@ if !BUILDKITE
     includetest!("obsrules_test.jl");
     includetest!("dependency_aware_obsf_test.jl");
     includetest!("linear_analysis_test.jl");
+    includetest!("filtering_proxy_test.jl");
     includetest!("show_test.jl");
     includetest!("spinners_test.jl");
     includetest!("sparsity_test.jl");
