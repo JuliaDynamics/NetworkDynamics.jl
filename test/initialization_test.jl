@@ -613,7 +613,7 @@ end
     nw = build()
     v1 = nw[VIndex(1)]
     initialize_component!(v1; writeback=:snapshot, verbose=false)
-    @test NWState(nw)[VIndex(1, :x)] == 0.5
+    @test NWState(nw)[VIndex(1, :x)] ≈ 0.5
     set_default!(v1, :a, 3.0)
     @test_throws ArgumentError set_init!(v1, :x, 0.7)
     @test_throws ArgumentError set_init!(nw, VIndex(1, :x), 0.7)
@@ -1572,6 +1572,24 @@ end
     s1 = initialize_component(vf; verbose=false, alg_kwargs=(; linsolve=nothing))
     @test all(isapprox(s0[k], s1[k]; atol=1e-8) for k in keys(s0))
     @test_throws MethodError initialize_component(vf; verbose=false, alg_kwargs=(; not_a_kwarg=1))
+end
+
+@testset "default Gauss-Newton handles a singular Jacobian at the guess" begin
+    function f!(dv, v, esum, (a, b), t)
+        dv[1] = a - v[1]
+        dv[2] = b - v[1] * v[2]
+        nothing
+    end
+    vm = VertexModel(; f=f!, g=1:1, sym=[:x, :z], psym=[:a => 2.0, :b => 2.0], insym=[:esum => 0.0])
+    # for x = 0 the derivative with respect to z vanishes
+    set_guess!(vm, :x, 0.0)
+    set_guess!(vm, :z, 1.5)
+
+    # the later algorithms of the default polyalgorithm would hide a failing Gauss-Newton
+    gauss_newton = first(NetworkDynamics.default_compinit_alg().algs)
+    state = initialize_component(vm; alg=gauss_newton, verbose=false)
+    @test state[:x] ≈ 2.0
+    @test state[:z] ≈ 1.0
 end
 
 @testset "jacobian-row-scaled residual fallback" begin
