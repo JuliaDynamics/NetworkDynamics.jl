@@ -11,7 +11,7 @@ using KernelAbstractions: KernelAbstractions, @kernel, @index, @Const, get_backe
 using Atomix: Atomix
 using Polyester: Polyester
 using Mixers: Mixers
-using LinearAlgebra: LinearAlgebra, UniformScaling, BLAS
+using LinearAlgebra: LinearAlgebra, UniformScaling, BLAS, ColumnNorm
 using SparseArrays: SparseArrays, sparse, SparseMatrixCSC, AbstractSparseMatrix
 using StyledStrings: StyledStrings, @styled_str
 using RecursiveArrayTools: RecursiveArrayTools, DiffEqArray
@@ -110,7 +110,7 @@ include("init_resolution.jl")
 include("spinners.jl")
 
 using OrderedCollections: OrderedDict
-using NonlinearSolve: NonlinearFunction, NonlinearLeastSquaresProblem,
+using NonlinearSolve: NonlinearSolve, NonlinearFunction, NonlinearLeastSquaresProblem,
                       FastShortcutNLLSPolyalg, FastShortcutNonlinearPolyalg
 # NonlinearSolve only enables sparse-AD coloring when SparseMatrixColorings is loaded
 using SparseMatrixColorings: SparseMatrixColorings
