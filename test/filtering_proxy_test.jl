@@ -95,8 +95,8 @@ end
     @test s.v[VIndex(1, [:b, :a])] == [2, 1]
     @test FilteringProxy(s)[[VIndex(3, :a), VIndex(1, :a)]] == [5, 1]
     @test written(s -> s.v[VIndex(1, [:b, :a])] = [91, 92]) == [(1, :a) => 92, (1, :b) => 91]
-    # BUG: a list of them can be read but not written
-    @test_throws MethodError s.v[[VIndex(3, :a), VIndex(1, :a)]] = [91, 92]
+    # a list of them can only be read
+    @test_throws "not a valid component filter" s.v[[VIndex(3, :a), VIndex(1, :a)]] = [91, 92]
 end
 
 @testset "generate_indices and vidxs use the same filters" begin
@@ -114,6 +114,9 @@ end
     # misses are dropped
     @test isempty(vidxs(nw, 1, :nope))
     @test isempty(vidxs(nw, 99, :a))
+    # not a valid filter
+    @test_throws "not a valid component filter" generate_indices(nw, VIndex(1=>2))
+    @test_throws "not a valid variable filter" generate_indices(nw, VIndex(1), [1.5])
     @test pairs(vidxs(nw, :load, :a)) == [(2, :a), (3, :a)]
     # BUG: the :a and :b are ignored
     @test length(generate_indices(nw, [VIndex(1, :a), VIndex(2, :b)])) > 2
@@ -408,8 +411,8 @@ end
     for proxy in [s.v(1, :nope), s.v(99, :a), s.v(:nope), s.v(1, [:nope]), s.v("nope")]
         @test contains(str(proxy), "No indices matching filter! Filtering for")
     end
-    @test contains(str(s.v.out(1, 1)), "Invalid filter!")
-    # BUG: throws if the component filter is not valid
-    @test_throws MethodError str(s.v(1=>2))
-    @test_throws MethodError str(s.v([VIndex(1)]))
+    # never throws, also if the filter is not valid
+    for proxy in [s.v.out(1, 1), s.v(1=>2), s.v(1, [1.5]), s.v([VIndex(1)])]
+        @test contains(str(proxy), "Invalid filter!")
+    end
 end

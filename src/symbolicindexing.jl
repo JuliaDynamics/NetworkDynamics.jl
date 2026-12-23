@@ -703,9 +703,11 @@ function match_compfilter(nw, filter::EIndex{<:Pair}, idx)
     dst_match = match_compfilter(nw, dst_idx_filter, VIndex(simpleedge.dst))
     src_match && dst_match
 end
+match_compfilter(nw, filter, idx) = throw(ArgumentError("$filter is not a valid component filter."))
 _comptypematch(idx, filter) = idxtype(idx) == idxtype(filter)
 
 match_varfilter(comp, filter, sym) = match_varfilter(comp, filter, sym, nothing)
+match_varfilter(comp, filter, sym, _) = throw(ArgumentError("$filter is not a valid variable filter."))
 match_varfilter(comp, filter::Nothing, sym, _) = true
 match_varfilter(comp, filter::Symbol, sym, _) = sym == filter
 match_varfilter(comp, filter::Union{AbstractString,Regex}, sym, _) = occursin(filter, string(sym))
