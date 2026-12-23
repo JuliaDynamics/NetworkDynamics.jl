@@ -504,7 +504,7 @@ function _dededuplicated_free_symbols(deduplicated, u)
     if !allunique(stripped)
         dupgroups = filter(idxs -> length(idxs) > 1, find_identical(stripped))
         for idxs in dupgroups
-            if !reduce((a,b) -> isapprox(a,b; atol=1e-6), u[idxs])
+            if !all(val -> isapprox(val, u[first(idxs)]; atol=1e-6), u[idxs])
                 throw(ComponentInitError("Duplicated symbols in initialization problem $(stripped[first(idxs)]) have different initialized values $(u[idxs])!"))
             end
         end
@@ -1270,7 +1270,7 @@ function _init_residual_vec(cf::ComponentModel, state; t=NaN, initconstraint)
     # promoted output), so the bare symbol alone would be ambiguous in the breakdown.
     eqsyms = vcat(
         [(s, "state")  for s in sym(cf)],
-        [(s, "output") for s in outsym(cf)],
+        [(s, "output") for s in outsym_flat(cf)],
         [("init constraint $i", "constraint") for i in 1:additional_Neqs],
     )
     res, eqsyms
@@ -1382,7 +1382,7 @@ function broken_observable_defaults(cf, state=get_defaults_or_inits_dict(cf), de
         # a NaN recompute means the value cannot be verified (an unresolvable input, or a
         # time-dependent observable evaluated at t=NaN), which is not evidence of a
         # contradiction. A time-dependent observable *does* verify when init ran at a given `t`.
-        if !isnan(val) && !isapprox(val, def, atol=1e-10)
+        if !isnan(val) && !isapprox(val, def; atol=1e-10, rtol=1e-10)
             push!(broken, (sym, def, val))
         end
     end
@@ -1656,8 +1656,9 @@ function _initialize_componentwise(
                 printstyled(stderr, VSET_ESIT_ERR_HINT, color=:red)
             end
             rethrow(e)
+        finally
+            BLAS.set_num_threads(bthreads)
         end
-        BLAS.set_num_threads(bthreads)
     else
         try
             run_sequential(tasks; verbose)

@@ -354,6 +354,9 @@ end
 
     @test iszero(sum(get_initial_state(em, state, [:P, :₋P])))
     @test iszero(init_residual(em, state))
+    # both sides are listed in the residual per equation
+    out = sprint(io -> init_residual(em, state; verbose=true, io))
+    @test contains(out, r"\[output\] +:P ") && contains(out, r"\[output\] +:₋P ")
 
     # test init_residual with missing state:
     state_minimal = Dict(
@@ -386,6 +389,12 @@ end
     @test get_default(em_mut, :dstθ) == 0.1
     @test NetworkDynamics.writeback_style(em_mut) == :traditional
     @test NetworkDynamics.writeback_style(em) === nothing
+
+    # the state is the output on both sides, so :e is free three times
+    fstate(de, e, src, dst, p, t) = (de[1] = 3 - e[1]; nothing)
+    em_state = EdgeModel(; f=fstate, g=Symmetric(StateMask(1:1)), sym=[:e], insym=(; src=[:a], dst=[:b]))
+    state3 = initialize_component(em_state; defaults=Dict(:a=>0.0, :b=>0.0), guesses=Dict(:e=>1.0), verbose=false)
+    @test state3[:e] ≈ 3
 end
 
 @testset "snapshot writeback" begin
