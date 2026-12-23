@@ -1,3 +1,17 @@
+/* Bonito themes its widgets dark under `prefers-color-scheme: dark`, but this
+   app is light-only, so pin the light values. The doubled `:root` wins over
+   Bonito's rule regardless of stylesheet order. */
+:root:root {
+    color-scheme: light;
+    accent-color: #3182bb;
+    --bonito-widget-bg: #ffffff;
+    --bonito-widget-fg: #1a1a1a;
+    --bonito-widget-border: #9ca3af;
+    --bonito-widget-hover-bg: #f3f4f6;
+    --bonito-widget-muted-bg: #f3f4f6;
+    --bonito-widget-accent: #3182bb;
+}
+
 html {
     margin:0px;
     padding:0px;
@@ -240,4 +254,52 @@ button{
 
 .help-icon:hover + .help-text {
     display: block; /* Show on hover */
+}
+
+/* Connection banner, driven by `data-ndi-connection` on <body> (see
+   `connection_banner`). Reconnecting shows a bar, a closed session blocks the
+   whole page. */
+.ndi-reconnecting, .ndi-closed {
+    display: none;
+}
+body[data-ndi-connection="connecting"] .ndi-reconnecting {
+    display: block;
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    z-index: 10000;
+    padding: 10px;
+    background: #f59e0b;
+    color: white;
+    font-size: 16px;
+    font-weight: bold;
+    text-align: center;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
+}
+body[data-ndi-connection="disconnected"] .ndi-closed,
+body[data-ndi-connection="expired"] .ndi-closed,
+body[data-ndi-connection="closed"] .ndi-closed {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 16px;
+    position: fixed;
+    inset: 0;
+    z-index: 10000;
+    background: rgba(0, 0, 0, 0.7);
+    color: white;
+}
+.ndi-closed-title {
+    font-size: 2.5em;
+    font-weight: bold;
+}
+.ndi-closed-text {
+    font-size: 16px;
+}
+.ndi-closed button {
+    font-size: 16px;
+    padding: 8px 24px;
+    cursor: pointer;
 }

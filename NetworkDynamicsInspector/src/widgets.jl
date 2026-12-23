@@ -402,12 +402,12 @@ function Bonito.jsrender(session::Session, tomselect::TomSelect{T}) where {T}
         id=tomselect.id,
     )
 
+    # Interpolating the node hands us the element itself once it is mounted, so
+    # this does not depend on running after the DOM was inserted. The `id` stays
+    # on the element because the timeseries legend styles select on it.
     js_init = js"""
     ($TOMSELECT_ESS).then((ts) => {
-        const tom_dom = document.getElementById($(tomselect.id));
-        if (!tom_dom) {
-            console.error("TomSelect not found for id $(tomselect.id)");
-        }
+        const tom_dom = $(tom_dom);
 
         const settings = {
             options: $(tsoptions).value.opts,
@@ -483,11 +483,11 @@ function Bonito.jsrender(session::Session, tomselect::TomSelect{T}) where {T}
         }, true);
     });
     """
-    Bonito.evaljs(session, js_init)
     container = DOM.div(
         TOMSELECT_ESS,
         TOMSELECT_CSS,
         tom_dom,
+        js_init,
     )
 
     return Bonito.jsrender(session, container)
