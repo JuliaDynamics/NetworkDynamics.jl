@@ -35,6 +35,8 @@
     names and `src=>dst` pairs.
   - Lists are resolved one entry after the other, so the result has the order of the list. Before,
     `s.v[1, [:b, :a]] = [1, 2]` wrote the values to the wrong symbols.
+  - Within a component every symbol is returned once, even if several filters match it. A repeated
+    component is repeated in the result, `s.v[[1, 1, 2], :x]` returns three values.
   - A single match is returned as a plain value and not as a vector, as before.
   - The only exception is an index which is unique by design, a component number with a single
     variable like `s.v[1, :x]` or `s.v[1, 2]`. It throws if there is no such variable.

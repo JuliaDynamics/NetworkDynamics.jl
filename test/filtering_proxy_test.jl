@@ -78,11 +78,18 @@ end
     @test s.v[2, ["a", :b]] == [4, 3]
     @test s.v[2, r"^(a|b)$"] == [3, 4]
 
-    # duplicates stay
-    @test s.v[1, [:b, :b]] == [2, 2]
-    @test s.v[1, ["b", r"^a|b"]] == [2, 1, 2]
+    # within a component every symbol is taken once, at its first match
+    @test s.v[1, [:b, :b]] == 2
+    @test s.v[1, [:b, :a, :b]] == [2, 1]
+    @test s.v[1, ["b", r"^a|b"]] == [2, 1]
+    @test s.v[1, [:b, StateIdx(2), [r"b"]]] == 2
+    @test s.v[:, [:a, :a]] == [1, 4, 5]
+    @test written(s -> s.v[1, [:b, :a, :b]] = [91, 92]) == [(1, :a) => 92, (1, :b) => 91]
+    # components are repeated, e.g. to look up the source vertex of every edge
+    @test s.v[[1, 1, 2], :a] == [1, 1, 4]
+    @test s.v[[1, 1, 2], [:a, :b, :a]] == [1, 2, 1, 2, 4, 3]
     @test s.v[[1, :gen], :a] == [1, 1]
-    @test written(s -> s.v[1, [:b, :b]] = [91, 92]) == [(1, :b) => 92]
+    @test written(s -> s.v[[1, 1], :a] = [91, 92]) == [(1, :a) => 92]
 
     # with subindex inside, a VIndex goes past the proxy and keeps the order
     @test s.v[VIndex(1, [:b, :a])] == [2, 1]
@@ -99,6 +106,10 @@ end
     @test pairs(generate_indices(nw, VIndex(1, [:b, :a]))) == [(1, :b), (1, :a)]
     idxs, types = generate_indices(nw, VIndex(1), [:p, :a]; return_types=true)
     @test types == [:parameters, :states]
+    idxs, types = generate_indices(nw, VIndex(1), [:p, :a, :p]; return_types=true)
+    @test pairs(idxs) == [(1, :p), (1, :a)]
+    @test types == [:parameters, :states]
+    @test generate_indices(nw, VIndex([1, 1]), [:p, :a, :p]; just_count=true) == 4
     @test generate_indices(nw, VIndex([3, 1]), [:a, :b]; just_count=true) == 3
     # misses are dropped
     @test isempty(vidxs(nw, 1, :nope))

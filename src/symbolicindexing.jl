@@ -521,7 +521,8 @@ Generate collections of valid symbolic indices with flexible filtering criteria.
   - Vector-like: `[:foo, StateIdx(1), r"part"]` looks up one filter after the other
 
 Lists (`compfilter` and `varfilter`) are resolved entry by entry, so the indices come in the written
-order. Entries without a match are skipped, something matched by two entries appears twice.
+order. Entries without a match are skipped. Within a component every symbol appears only once, but a
+component which is matched by two entries appears twice.
 
 ## Keyword Arguments
 - `s=true` - include states
@@ -609,9 +610,21 @@ function _collect_indices!(nw, indices, types, compfilter, varfilter, switches)
 end
 # Collects the symbols of the single component `cidx` which match the varfilter. Goes through states,
 # parameters, outputs, inputs and observables, as far as they are switched on.
-# Lists are handled like above, one entry after the other.
+# Lists are handled like above, one entry after the other. A symbol matched by several entries is
+# only taken once.
 function _collect_symbols!(nw, indices, types, cidx, varfilter::AbstractVector, switches)
-    sum(entry -> _collect_symbols!(nw, indices, types, cidx, entry, switches), varfilter; init=0)
+    newindices, newtypes = SymbolicIndex[], Symbol[]
+    for entry in varfilter
+        _collect_symbols!(nw, newindices, newtypes, cidx, entry, switches)
+    end
+
+    repeated = [i for (i, idx) in enumerate(newindices) if idx in view(newindices, 1:i-1)]
+    deleteat!(newindices, repeated)
+    deleteat!(newtypes, repeated)
+
+    isnothing(indices) || append!(indices, newindices)
+    isnothing(types) || append!(types, newtypes)
+    length(newindices)
 end
 function _collect_symbols!(nw, indices, types, cidx, varfilter, switches)
     counter = 0
