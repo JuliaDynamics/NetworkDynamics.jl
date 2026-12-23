@@ -349,15 +349,11 @@ function timeseries_card(app, key, session)
 
         @debug "TS: t, valid_idx, rel, sol => update data"
         _dat = _sol(_ts, idxs=_valid_idxs)
-        if _rel
-            u0 = _sol(_sol.t[begin], idxs=_valid_idxs)
-            for row in _dat
-                row .-= u0
-            end
-        end
+        u0 = _sol(_sol.t[begin], idxs=_valid_idxs)
         resize!(data[], length(_valid_idxs))
         for i in 1:length(_valid_idxs)
-            data.val[i] = _dat[i,:]
+            series = _dat[i,:]
+            data.val[i] = _rel ? series .- u0[i] : series
         end
         notify(data)
     end |> track_obsf
@@ -372,11 +368,15 @@ function timeseries_card(app, key, session)
     # plot the thing
     onany(data, replot; update=true) do _dat, _
         task = @task begin
-            while session.status == Bonito.UNINITIALIZED
-                sleep(0.1)
+            # Wait until the axis is drawn in the frontend, plots inserted earlier get
+            # lost or show up twice. Give up only when the card is gone, i.e. the page
+            # was closed or the card was replaced by a re-render.
+            card_gone() = Bonito.isclosed(session) || !isopen(plotqueue)
+            while !card_gone() && !axis_displayed(ax)
+                sleep(0.05)
             end
-            if session.status == Bonito.CLOSED
-                @debug "$key: Session closed, aborting plot"
+            if card_gone()
+                @debug "$key: Card is gone, aborting plot"
                 return
             end
             @debug "$key: Launch plot for valid_idxs[]"
@@ -456,6 +456,10 @@ function timeseries_card(app, key, session)
     )
 
     return (card, observerfunctions=obsf, plotqueue)
+end
+function axis_displayed(ax)
+    screen = Makie.getscreen(ax.scene, WGLMakie)
+    return !isnothing(screen) && WGLMakie.js_uuid(ax.scene) in screen.displayed_scenes
 end
 function _plot_queue(key)
     ch = Channel{Task}(Inf; spawn=true) do ch

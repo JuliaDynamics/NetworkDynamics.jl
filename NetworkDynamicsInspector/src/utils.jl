@@ -148,18 +148,32 @@ function download_assets()
     end
 end
 
-function sync()
+"""
+    sync(; timeout=30)
+
+Wait for the queued plot updates to finish, so that a following screenshot sees
+the drawn plots.
+
+The queues only drain while a frontend is connected. Without one we give up
+after `timeout` seconds rather than block the REPL.
+"""
+function sync(; timeout=30)
     isnothing(APPSTATE[]) && return
     for cache in values(APPSTATE[]._tsplotscache)
-        wait_for(cache.plotqueue)
+        if wait_for(cache.plotqueue; timeout) === :timed_out
+            @warn "Plots did not finish within $(timeout)s — is the GUI still open? Continuing."
+        end
     end
     nothing
 end
 
-function wait_for(queue)
+function wait_for(queue; timeout=30)
+    tstart = time()
     while isopen(queue) && !isempty(queue)
+        time() - tstart > timeout && return :timed_out
         sleep(0.01)
     end
+    return :success
 end
 
 is_precompiling() = ccall(:jl_generating_output, Cint, ()) == 1

@@ -55,9 +55,14 @@ const SESSION = Ref{Union{Nothing,Session}}(nothing)
 const CURRENT_DISPLAY = Ref{Union{Nothing, NDIDisplay}}(BrowserDisp())
 const CURRENT_WEBAPP = Ref{Union{Nothing, Bonito.App}}(nothing)
 
+"""
+    get_webapp(app)
+
+Wrap the `AppState` `app` in the `Bonito.App` that renders it.
+"""
 function get_webapp(app)
-    webapp = Bonito.App() do session
-        this_session = isnothing(session.parent) ? session : session.parent
+    webapp = Bonito.App(; title="NetworkDynamics Inspector") do session
+        this_session = Bonito.root_session(session)
         if SESSION[] != this_session
             @info "New GUI Session started"
             close_session(SESSION[])
@@ -102,7 +107,7 @@ function get_webapp(app)
         updateResizeWithGpWidth();
         """
 
-        DOM.div(
+        maingrid = DOM.div(
             APP_CSS,
             ELECTRON_JS,
             DOM.div(
@@ -116,6 +121,8 @@ function get_webapp(app)
             timeseries_col(app, session),
             class="maingrid"
         )
+        # outside the grid, otherwise it takes up the first grid cell
+        DOM.div(connection_banner(), maingrid)
     end;
 end
 
@@ -134,6 +141,9 @@ function inspect(sol; restart=false, reset=false, display=CURRENT_DISPLAY[])
     if typeof(display) != typeof(CURRENT_DISPLAY[]) || restart
         close_session(SESSION[])
         close_display(CURRENT_DISPLAY[]; strict=true) # make sure to completely close electron
+        # Everything the old display owned is gone; don't keep pointing at it.
+        SESSION[] = nothing
+        DISPLAY_STATE.app = nothing
         CURRENT_WEBAPP[] = nothing
     end
 
@@ -258,7 +268,7 @@ function element_info_card(app, session)
 end
 
 @compile_workload begin
-    using NetworkDynamics: EdgeModel, VertexModel, AntiSymmetric 
+    using NetworkDynamics: EdgeModel, VertexModel, AntiSymmetric
     using Graphs: complete_graph
     Base.@propagate_inbounds function diffusionedge!(e, v_s, v_d, (p,), _)
         e .= p * (v_s[1] .- v_d[1])
@@ -281,12 +291,15 @@ end
     sol = SciMLBase.build_solution(prob, nothing, t, u)
 
     app = NetworkDynamicsInspector.AppState(sol);
-    session = Bonito.Session()
+    # A default session would start Bonito's global server, which can keep the
+    # precompile worker from exiting. We only need something to render against.
+    session = Bonito.Session(Bonito.NoConnection(); asset_server=Bonito.NoServer())
     NetworkDynamicsInspector.graphplot_card(app, session);
     NetworkDynamicsInspector.gpstate_control_card(app, :vertex);
     NetworkDynamicsInspector.element_info_card(app, session);
     NetworkDynamicsInspector.timeseries_col(app, session);
     NetworkDynamicsInspector.clear_obs_and_close!(app);
+    close(session); # ends the session's inbox task
 end
 
 end # module NetworkDynamicsInspector

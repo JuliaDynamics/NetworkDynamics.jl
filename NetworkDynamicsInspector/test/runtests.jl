@@ -98,6 +98,12 @@ end
         inspect(sol; display=ElectronDisp(), restart=true, reset=true)
         NDI.APPSTATE[].tsplots[]["ts-1"] = NDI.TimeseriesPlot(selcomp=[EIndex(3), EIndex(2), EIndex(1)], states=[:P])
         notify(NDI.APPSTATE[].tsplots) # should update
+
+        # must not throw, neither on toggle nor when the cards are rebuilt
+        NDI.APPSTATE[].tsplots[]["ts-1"].rel[] = true
+        NDI.APPSTATE[].tsplots[]["ts-2"] = NDI.TimeseriesPlot(selcomp=[VIndex(1)], states=[:θ])
+        notify(NDI.APPSTATE[].tsplots)
+        @test NDI.APPSTATE[].tsplots[]["ts-1"].rel[]
     end
 
     @testset "Test different display types" begin
@@ -115,7 +121,7 @@ end
 
             # switch to electron
             inspect(sol1; display=ElectronDisp())
-            @test NDI.BROWSER_STATE[:handler] == nothing
+            @test NDI.DISPLAY_STATE.browser === nothing
             empty!(NDI.APPSTATE[].tsplots[]); notify(NDI.APPSTATE[].tsplots)
             NDI.APPSTATE[].tsplots[]["ts-1"] = NDI.TimeseriesPlot(selcomp=[EIndex(i) for i in 1:7], states=[:P])
             notify(NDI.APPSTATE[].tsplots)
@@ -123,7 +129,7 @@ end
 
             # switch to server
             inspect(sol1; display=ServerDisp(), restart=true)
-            @test NDI.BROWSER_STATE[:handler] == nothing
+            @test NDI.DISPLAY_STATE.browser === nothing
             empty!(NDI.APPSTATE[].tsplots[]); notify(NDI.APPSTATE[].tsplots)
             NDI.APPSTATE[].tsplots[]["ts-1"] = NDI.TimeseriesPlot(selcomp=[EIndex(i) for i in 1:7], states=[:P])
             # notify(NDI.APPSTATE[].tsplots) # does not work without session open

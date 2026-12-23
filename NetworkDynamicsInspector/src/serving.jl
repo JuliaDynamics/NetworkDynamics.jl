@@ -1,3 +1,10 @@
+"""
+    NDIDisplay
+
+Where the inspector app is shown: `BrowserDisp` (a tab in your default browser),
+`ServerDisp` (a server at a fixed address you point a browser at yourself) or
+`ElectronDisp` (a standalone window, needs `using Electron`).
+"""
 abstract type NDIDisplay end
 
 @kwdef struct ElectronDisp <: NDIDisplay
@@ -24,7 +31,26 @@ function disp_from_sym(sym::Symbol)
 end
 
 """
-    get_display(::NDIDisplay; restart, kwargs...)
+    DisplayState
+
+Whatever is currently showing the app. Each display kind keeps its Bonito object
+in its own field, and only one of them is live at a time.
+
+`app` is the `Bonito.App` handed over last. The server display needs it to notice
+when it has to restart for a new app.
+"""
+@kwdef mutable struct DisplayState
+    app::Any = nothing
+    server::Union{Nothing,Bonito.Server} = nothing
+    browser::Union{Nothing,Bonito.HTTPServer.BrowserDisplay} = nothing
+    electron::Any = nothing
+end
+const DISPLAY_STATE = DisplayState()
+
+"""
+    serve_app(disp::NDIDisplay, app)
+
+Show `app` on `disp`, reusing whatever is already running if it can.
 """
 function serve_app(disp, app)
     if disp isa ElectronDisp
@@ -33,99 +59,127 @@ function serve_app(disp, app)
         @error "Unknown display type: $disp"
     end
 end
+
+"""
+    close_display(disp::NDIDisplay; strict=false)
+
+Tear down `disp`. `strict` additionally releases process-level resources that are
+otherwise kept around for reuse (currently only the Electron application).
+"""
 close_display(::Nothing; kwargs...) = nothing
 close_display() = close_display(CURRENT_DISPLAY[]; strict=true)
 
 ####
 #### Server Display
 ####
-SERVER_STATE = Dict()
 function serve_app(s::ServerDisp, app)
-    server = get(SERVER_STATE, :server, nothing)
-    served_app = get(SERVER_STATE, :app, nothing)
-
-    if served_app !== app
+    if DISPLAY_STATE.app !== app
         close_display(s)
     end
+    server = DISPLAY_STATE.server
 
-    new_server = false
     if isnothing(server) || !Bonito.HTTPServer.isrunning(server)
-        new_server = true
         server = Bonito.Server(app, s.url, s.port)
-    end
-
-    SERVER_STATE[:server] = server
-    SERVER_STATE[:app] = app
-    if new_server
         @info "Inspector server started at http://$(s.url):$(s.port)"
     else
         @info "Inspector server already running at http://$(s.url):$(s.port)"
     end
+
+    DISPLAY_STATE.server = server
+    DISPLAY_STATE.app = app
+    nothing
 end
 function close_display(::ServerDisp; kwargs...)
-    server = get(SERVER_STATE, :server, nothing)
+    server = DISPLAY_STATE.server
     if !isnothing(server) && Bonito.HTTPServer.isrunning(server)
         close_session(SESSION[])
         @info "Close running server"
         close(server)
     end
+    DISPLAY_STATE.server = nothing
+    nothing
 end
 
 ####
 #### Browser Display
 ####
-BROWSER_STATE = Dict()
 function serve_app(::BrowserDisp, app)
-    handler = get(BROWSER_STATE, :handler, nothing)
+    handler = DISPLAY_STATE.browser
     if isnothing(handler)
         handler = Bonito.HTTPServer.BrowserDisplay()
     end
-    BROWSER_STATE[:handler] = handler
+    DISPLAY_STATE.browser = handler
+    DISPLAY_STATE.app = app
     display(handler, app)
     nothing
 end
 function close_display(::BrowserDisp; kwargs...)
-    if haskey(BROWSER_STATE, :handler) && BROWSER_STATE[:handler] isa Bonito.HTTPServer.BrowserDisplay
-        close(BROWSER_STATE[:handler])
-    end
-    BROWSER_STATE[:handler] = nothing
+    handler = DISPLAY_STATE.browser
+    # closes our handler and session, the shared asset server stays up
+    isnothing(handler) || close(handler)
+    DISPLAY_STATE.browser = nothing
+    nothing
 end
 
 
+"""
+    close_session(session)
+
+Close the browser side of `session` and show the "Session closed" overlay of the
+`connection_banner` right away.
+"""
 function close_session(session)
     if !isnothing(session) && Base.isopen(session)
         @info "Close existing session"
-        on_session_close = js"""
-            // Create a semi-transparent overlay
-            const overlay = document.createElement('div');
-            overlay.style.position = 'fixed';
-            overlay.style.top = '0';
-            overlay.style.left = '0';
-            overlay.style.width = '100%';
-            overlay.style.height = '100%';
-            overlay.style.backgroundColor = 'rgba(0, 0, 0, 0.7)'; // Semi-transparent black
-            overlay.style.zIndex = '1000'; // Ensure it's on top of everything
-            document.body.appendChild(overlay);
-
-            // Create the message element
-            const message = document.createElement('div');
-            message.textContent = 'Session Closed';
-            message.style.position = 'fixed';
-            message.style.top = '50%';
-            message.style.left = '50%';
-            message.style.transform = 'translate(-50%, -50%)';
-            message.style.color = 'white';
-            message.style.fontSize = '2em';
-            message.style.zIndex = '1001'; // Ensure it's on top of the overlay
-            message.style.textAlign = 'center';
-            overlay.appendChild(message);
-
-            // Optionally, prevent any interaction with the underlying elements
-            overlay.style.pointerEvents = 'auto';
-        """
-        Bonito.evaljs(session, on_session_close)
+        # Without this the page only notices once Bonito gives up reconnecting.
+        Bonito.evaljs(session, js"document.body.dataset.ndiConnection = 'closed';")
         close(session)
     end
+    nothing
+end
+
+"""
+    connection_banner()
+
+Tells the user when the page lost its connection to Julia. We hook into Bonito's
+connection status and mirror it onto `<body data-ndi-connection=...>`; `app.css`
+decides what to show for each state.
+
+We don't use `Bonito.ConnectionIndicator` because its DOM breaks the live DOM
+swap of a cached display (the UI ends up rendered twice).
+"""
+function connection_banner()
+    hook = js"""
+    if (typeof Bonito !== 'undefined' && Bonito.register_connection_indicator) {
+        let timer = null;
+        const show = (status) => { document.body.dataset.ndiConnection = status; };
+        Bonito.register_connection_indicator({
+            onStatusChange: (status) => {
+                clearTimeout(timer);
+                // closed by Julia on purpose (`close_session`), only a reload helps
+                if (document.body.dataset.ndiConnection === "closed") return;
+                // a short reconnect should not flash the banner
+                if (status === "connecting") {
+                    timer = setTimeout(() => show(status), 2000);
+                } else {
+                    show(status);
+                }
+            }
+        });
+    }
+    """
+    DOM.div(
+        DOM.div("Connection to Julia lost, reconnecting…"; class="ndi-reconnecting"),
+        DOM.div(
+            DOM.div("Session closed"; class="ndi-closed-title"),
+            DOM.div("Julia is gone or the inspector was opened somewhere else.";
+                class="ndi-closed-text"),
+            DOM.button("Reload"; onclick="window.location.reload()");
+            class="ndi-closed"
+        ),
+        hook;
+        class="ndi-connection-banner"
+    )
 end
 
 # functions defined in extension
@@ -145,20 +199,24 @@ function save_electron_screenshot(path=joinpath(@__DIR__, "screenshot.png"), res
     path = isabspath(path) ? path : joinpath(pwd(), path)
     has_electron_window()|| error("No Electron window exists!")
     winid = get_electron_window().id
+
+    # `run(app, ...)` does not await the capture, so we watch for a flag file that
+    # is written after the PNG is complete.
+    donepath = path * ".done"
+    rm(donepath; force=true)
     js = """
     let win = BrowserWindow.fromId($winid)
     win.webContents.capturePage().then(image => {
-        const screenshotPath = '$path';
-        require('fs').writeFileSync(screenshotPath, image.toPNG());
-        console.log('Screenshot saved to ', screenshotPath);
+        require('fs').writeFileSync($(repr(path)), image.toPNG());
+        require('fs').writeFileSync($(repr(donepath)), '1');
     });
     """
     sync()
     sleep(3) # make sure that axis updates and so on
-    d = run(get_electron_app(), js)
-    while !(isfile(path))
-        sleep(0.1)
-    end
+    run(get_electron_app(), js)
+    timed_out = Bonito.wait_for(() -> isfile(donepath); timeout=30) == :timed_out
+    rm(donepath; force=true)
+    timed_out && error("Screenshot was not written to $path within 30s")
     nothing
 end
 
