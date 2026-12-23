@@ -477,15 +477,15 @@ function Base.view(s::NWState, idx::SymbolicIndex)
     view(uflat(s), SII.variable_index(s, idx))
 end
 function Base.view(s::NWState, idxs)
-    if isnothing(s.p) && any(i -> SII.is_parameter(s, i))
+    if isnothing(s.p) && any(i -> SII.is_parameter(s, i), idxs)
         throw(ArgumentError("Cannot create view into NWState: No parameter array present."))
     end
-    if all(i -> SII.is_parameter(s, i), idxs)
-        _viewidx =  map(i -> SII.parameter_index(s, i), idxs)
-        return view(pflat(s), _viewidx)
-    elseif all(i -> SII.is_variable(s, i), idxs)
+    if all(i -> SII.is_variable(s, i), idxs)
         _viewidx =  map(i -> SII.variable_index(s, i), idxs)
         return view(uflat(s), _viewidx)
+    elseif all(i -> SII.is_parameter(s, i), idxs)
+        _viewidx =  map(i -> SII.parameter_index(s, i), idxs)
+        return view(pflat(s), _viewidx)
     else
         throw(ArgumentError("Cannot create view into NWState: Index $idxs is neither a valid \
             parameter nor state index collection (observables are not allowed)."))

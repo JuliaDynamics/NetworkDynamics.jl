@@ -388,9 +388,10 @@ end
     @test isempty(no_p.v[1, [:p]])
     no_p.v[1, :a] .= 91
     @test no_p.v[1, :a] == 91
-    # BUG: typo in `view`, .= only works for one index
-    @test_throws MethodError no_p.v[:, :a] .= 91
-    @test_throws MethodError no_p.v[:, :nope] .= 91
+    no_p.v[:, :a] .= 92
+    @test no_p.v[:, :a] == [92, 92, 92]
+    no_p.v[:, :nope] .= 93
+    @test no_p.v[:, :] == [92, 2, 3, 92, 92]
 
     @test_throws "Cannot change a FrozenNWState" frozen.v[1, :a] = 1
     @test_throws "read only snapshot" frozen.v[1, :a] .= 1
