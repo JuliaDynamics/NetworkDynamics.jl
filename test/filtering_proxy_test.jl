@@ -403,15 +403,13 @@ end
 end
 
 @testset "show" begin
-    str(proxy) = redirect_stdout(() -> repr(MIME("text/plain"), proxy), devnull)
+    str(proxy) = repr(MIME("text/plain"), proxy)
     @test contains(str(s.v(1, :a)), "VIndex(1, :a)")
     for proxy in [s.v(1, :nope), s.v(99, :a), s.v(:nope), s.v(1, [:nope]), s.v("nope")]
-        @test contains(str(proxy), "No indices matching filter!")
+        @test contains(str(proxy), "No indices matching filter! Filtering for")
     end
-    # BUG: throws if the filter itself is not valid
-    @test_throws "varfilter as Int" str(s.v.out(1, 1))
+    @test contains(str(s.v.out(1, 1)), "Invalid filter!")
+    # BUG: throws if the component filter is not valid
     @test_throws MethodError str(s.v(1=>2))
     @test_throws MethodError str(s.v([VIndex(1)]))
-    # BUG: " Filtering for " goes to stdout instead of io
-    @test !contains(str(s.v(1, :nope)), "Filtering for")
 end

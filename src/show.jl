@@ -543,12 +543,19 @@ function Base.show(io::IO, mime::MIME"text/plain", fp::FilteringProxy)
         end
     end
 
-    indices, types = generate_indices(fp; return_types=true)
+    indices, types = try
+        generate_indices(fp; return_types=true)
+    catch e
+        e isa ArgumentError || rethrow()
+        printstyled(io, "\nInvalid filter!", bold=true)
+        print(io, " ", e.msg)
+        return
+    end
     _val_to_str(x) = isnan(x) ? "NaN (undefined?)" : str_significant(x; sigdigits=8, phantom_minus=true)
     value_str = @allowscalar try
         # try to resolve all at once (faster)
         values = fp.data[indices]
-        map(_val_to_str, indices)
+        map(_val_to_str, values)
     catch
         # alternatively, go through them one by one
         map(indices) do _idx
@@ -617,7 +624,7 @@ function Base.show(io::IO, mime::MIME"text/plain", fp::FilteringProxy)
     else
         printstyled(io, "\nNo indices matching filter!", bold=true)
         if !isnothing(fp.compfilter) || !isnothing(fp.varfilter)
-            print(" Filtering for ")
+            print(io, " Filtering for ")
             fp.states && printstyled(io, "s ", color=:light_green)
             fp.parameters && printstyled(io, "p ", color=:light_yellow)
             fp.inputs && printstyled(io, "in ", color=:light_magenta)
@@ -735,7 +742,7 @@ end
 _explain_compfilter(cf::EIndex{Colon}) = "any edge"
 _explain_compfilter(cf::VIndex{Colon}) = "any vertex"
 function _explain_compfilter(cf::SymbolicIndex{<:Union{AbstractVector, Tuple}})
-    if length(cf.compidx) > 3
+    if isempty(cf.compidx) || length(cf.compidx) > 3
         repr(cf)
     else
         join(map(x->_explain_compfilter(idxtype(cf)(x)), cf.compidx), " or ")
@@ -748,7 +755,7 @@ _explain_compfilter(::Nothing) = "any components"
 _explain_varfilter(x) = repr(x) # fallback
 _explain_varfilter(::Nothing) = "any symbol" # fallback
 _explain_varfilter(x::Int) = "variable #$x"
-_explain_varfilter(x::AbstractArray) = join(map(_explain_varfilter, x), " or ")
+_explain_varfilter(x::AbstractArray) = isempty(x) ? repr(x) : join(map(_explain_varfilter, x), " or ")
 function _explain_varfilter(x::Symbol)
     "symbols named :$x"
 end
